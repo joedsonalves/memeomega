@@ -8,16 +8,25 @@ delivery that produced the learning.
 A launch-research bot with one question: **can a FLYBRAIN be recognised while it
 is still minutes old?** It measures the first minutes of every token it can
 reach - volume, silent minutes, price move, counted from the contract's birth -
-across five data sources, and records what became of each one.
+across five data sources, records what became of each one, and paper-trades a
+fictitious $100 against the answer.
 
-It does not buy. It does not hold money. When it eventually does, the safety
-gate in `omega/safety.py` comes first, and that is a rule, not a preference.
+It does not buy anything real. Before it ever does, read
+[[rules/The line that changes when the money is real]].
+
+## Current state (2026-09-15)
+
+- Hunting Robinhood Chain, Solana, BNB and Base; ~350 launches seen per cycle.
+- **Mobula is off** and that is fine for now - see
+  [[decisions/ADR 005 - Mobula is optional, and what its absence costs]].
+- Paper trading on, $100, $1 per ticket, entry at $2,000 of five-minute volume.
+- Dashboard on `http://localhost:8500`, settings editable there.
 
 ## Current priority
 
-**Find the volume threshold.** Everything else - sources, storage, budget,
-gate - exists to make that one number measurable. See
-[[measurements/What the first minutes look like]].
+**Find the volume threshold.** The entry floor is a placeholder. Everything
+else - sources, pacing, storage, gate, wallet - exists to make that one number
+measurable. See [[measurements/What the first minutes look like]].
 
 ## Map
 
@@ -26,6 +35,19 @@ gate - exists to make that one number measurable. See
 - `traps/` - what is already known to break; open before touching the area
 - `measurements/` - questions with a method, and the numbers when they exist
 - `sessions/` - what happened, session by session
+
+## The traps, in one place
+
+Each one produced a plausible number instead of an error:
+
+- [[traps/A candle series is sparse]]
+- [[traps/A minute bar is a bucket]]
+- [[traps/A minute that has not happened yet]]
+- [[traps/A timestamp without a timezone]]
+- [[traps/An unreported number is not zero]]
+- [[traps/A fair queue is not the youngest first]]
+- [[traps/A monthly allowance is a rate]]
+- [[traps/Rate limiting looks like an empty answer]]
 
 ## Where the rest lives
 
