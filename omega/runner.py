@@ -17,12 +17,16 @@ import time
 import traceback
 from datetime import datetime, timezone
 
-from . import config, hunt, outcome, safety, store
+from . import config, hunt, outcome, paper, safety, store
 from .registry import build_sources
 
 # Only tokens younger than this get a portrait - after it, the window the
 # project cares about has already closed.
 PORTRAIT_MAX_AGE_MINUTES = 20.0
+# Measuring at 30 seconds old reported four silent minutes out of five for
+# every launch, because four of them had not happened. The portrait is taken
+# once the window it describes actually exists.
+PORTRAIT_MIN_AGE_MINUTES = 6.0
 # Server-side floor for Codex discovery. Zero would return every launch and
 # spend the quota describing the graveyard.
 DISCOVERY_MIN_VOLUME_5M = 50.0
@@ -46,7 +50,8 @@ def cycle(sources, con) -> dict:
             log(f"{chain}: {len(achados)} launches seen")
 
     # the perishable half
-    for linha in store.pending_measurement(con, PORTRAIT_MAX_AGE_MINUTES, limit=12):
+    for linha in store.pending_measurement(con, PORTRAIT_MAX_AGE_MINUTES, limit=12,
+                                           min_age_minutes=PORTRAIT_MIN_AGE_MINUTES):
         idade = hunt.age_minutes(linha["born_at_ms"])
         vitais = hunt.measure_launch(
             sources, linha["chain"], linha["address"], linha["born_at_ms"],
@@ -70,11 +75,17 @@ def cycle(sources, con) -> dict:
         resumo.setdefault("safety", {})
         resumo["safety"][avaliacao.verdict] = resumo["safety"].get(avaliacao.verdict, 0) + 1
 
+        decisao = paper.maybe_enter(con, linha["chain"], linha["address"], linha["symbol"],
+                                    vitais, avaliacao, instantaneo)
+        if decisao.taken:
+            resumo["bought"] = resumo.get("bought", 0) + 1
+
         log(
             f"  {linha['symbol'] or linha['address'][:10]:<12} [{vitais.source}] "
             f"vol5m ${janela.volume_usd:>9,.0f} traded {janela.minutes_traded}/5 "
             f"silent {janela.silent_minutes} peak {janela.peak_multiple or 0:.2f}x "
             f"| safety {avaliacao.verdict}"
+            + ("  -> BOUGHT" if decisao.taken else "")
         )
 
     # the half that can wait: what became of the launches measured yesterday
@@ -95,8 +106,38 @@ def cycle(sources, con) -> dict:
         log(f"  outcome {linha['symbol'] or linha['address'][:10]:<12} peak {r.get('peak_multiple') or 0:.2f}x"
             f" at minute {r.get('minutes_to_peak') or 0:.0f}")
 
+    resumo["sold"] = check_paper_exits(sources, con)
     store.save_usage(con, [f.budget.report() for f in sources])
     return resumo
+
+
+def check_paper_exits(sources, con) -> int:
+    """Price every open position and apply the exit rule.
+
+    Prices come from the FREE sources only. Spending a metered credit to
+    re-price a one-dollar fictitious position would be paying real quota for
+    imaginary money.
+    """
+    if not config.PAPER_TRADING:
+        return 0
+    paper.ensure_schema(con)
+    fechadas = 0
+    for posicao in paper.open_positions(con):
+        instantaneo = hunt.cross_check(sources, posicao["chain"], posicao["address"], log=log)
+        preco = (instantaneo or {}).get("price_usd")
+        if not preco:
+            continue
+        pico = max(posicao["peak_price_usd"] or 0, preco)
+        if pico > (posicao["peak_price_usd"] or 0):
+            con.execute("UPDATE paper_positions SET peak_price_usd = ? WHERE id = ?", (pico, posicao["id"]))
+            con.commit()
+        motivo = paper.exit_reason(posicao, preco, pico)
+        if not motivo:
+            continue
+        resultado = paper.close(con, posicao, preco, motivo)
+        fechadas += 1
+        log(f"  SOLD {posicao['symbol'] or posicao['address'][:10]:<12} {motivo} -> pnl ${resultado['pnl_usd']:+.2f}")
+    return fechadas
 
 
 def main() -> None:
