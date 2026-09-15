@@ -158,9 +158,18 @@ def check_paper_exits(sources, con) -> int:
     fechadas = 0
     for posicao in paper.open_positions(con):
         instantaneo = hunt.cross_check(sources, posicao["chain"], posicao["address"], log=log)
-        preco = (instantaneo or {}).get("price_usd")
+        ultimo = posicao["peak_price_usd"] or posicao["entry_price_usd"]
+        preco, recusa = paper.believable_price(instantaneo, ultimo)
+        if recusa:
+            log(f"  {posicao['symbol'] or posicao['address'][:10]}: {recusa}")
         if not preco:
             continue
+        # Store it: without this the dashboard keeps showing the price from the
+        # moment of entry forever, and every position reads the same -0.5% -
+        # which is just the entry fee, mistaken for a market that never moves.
+        if instantaneo:
+            instantaneo = dict(instantaneo, price_usd=preco)
+            store.record_snapshot(con, posicao["chain"], posicao["address"], instantaneo)
         pico = max(posicao["peak_price_usd"] or 0, preco)
         if pico > (posicao["peak_price_usd"] or 0):
             con.execute("UPDATE paper_positions SET peak_price_usd = ? WHERE id = ?", (pico, posicao["id"]))

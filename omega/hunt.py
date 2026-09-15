@@ -113,6 +113,8 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
         if not dados:
             continue
         juntado["sources"].append(fonte.name)
+        if dados.get("price_usd"):
+            juntado.setdefault("prices", {})[fonte.name] = dados["price_usd"]
         for chave, valor in dados.items():
             if chave == "source":
                 continue
