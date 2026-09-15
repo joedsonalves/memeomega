@@ -134,6 +134,10 @@ const $ = (id) => document.getElementById(id);
 const usd = (v) => v === null || v === undefined ? '—'
   : (v >= 1000 || v <= -1000) ? '$' + Math.round(v).toLocaleString('en-US')
   : '$' + Number(v).toFixed(2);
+// One format for every price. Mixing 0.0001388 with 3.725e-7 in the same
+// column makes two numbers of the same kind look like different things.
+const preco = (v) => v === null || v === undefined ? '—'
+  : Math.abs(v) < 0.001 ? Number(v).toExponential(3) : Number(v).toPrecision(6);
 const esc = (s) => String(s ?? '').replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
 const sign = (v) => v > 0 ? 'up' : v < 0 ? 'down' : 'dim';
 
@@ -210,8 +214,8 @@ async function carregar() {
       <td>${esc(p.symbol || p.address.slice(0, 10))}${botoes(p.chain, p.address)}</td>
       <td class="dim">${esc(p.chain)}</td>
       <td>${usd(p.cost_usd)}</td>
-      <td class="dim">${p.entry_price_usd.toPrecision(4)}</td>
-      <td>${p.price_usd ? p.price_usd.toPrecision(4) : '—'}</td>
+      <td class="dim">${preco(p.entry_price_usd)}</td>
+      <td>${preco(p.price_usd)}<br><span class="dim" style="font-size:10px">${esc(p.price_age)}</span></td>
       <td class="${sign(p.change_pct)}">${p.change_pct === null ? '—' : (p.change_pct * 100).toFixed(1) + '%'}</td>
       <td class="dim">${p.peak_multiple ? p.peak_multiple.toFixed(2) + '×' : '—'}</td>
       <td class="dim">${esc(p.opened_at)}</td>
@@ -324,7 +328,7 @@ def _state() -> dict:
     valor_aberto = 0.0
     for p in paper.open_positions(con):
         preco = con.execute(
-            "SELECT json_extract(payload, '$.price_usd') preco FROM snapshots"
+            "SELECT json_extract(payload, '$.price_usd') preco, taken_at_ms ts FROM snapshots"
             " WHERE chain=? AND address=? ORDER BY taken_at_ms DESC LIMIT 1",
             (p["chain"], p["address"]),
         ).fetchone()
@@ -335,6 +339,7 @@ def _state() -> dict:
             "symbol": p["symbol"], "address": p["address"], "chain": p["chain"],
             "cost_usd": p["cost_usd"], "entry_price_usd": p["entry_price_usd"],
             "price_usd": atual,
+            "price_age": _idade(preco["ts"] if preco else None),
             "change_pct": ((atual - p["entry_price_usd"]) / p["entry_price_usd"]) if atual else None,
             "peak_multiple": (p["peak_price_usd"] / p["entry_price_usd"]) if p["peak_price_usd"] else None,
             "opened_at": _quando(p["opened_at_ms"]),
@@ -388,6 +393,18 @@ def _state() -> dict:
     }
     con.close()
     return resultado
+
+
+def _idade(ms: int | None) -> str:
+    """How old the price is. A stale number that looks live is worse than none."""
+    if not ms:
+        return "no price"
+    minutos = (store.now_ms() - ms) / 60_000
+    if minutos < 1:
+        return "just now"
+    if minutos < 90:
+        return f"{minutos:.0f} min ago"
+    return f"{minutos / 60:.1f} h ago"
 
 
 def _quando(ms: int | None) -> str:

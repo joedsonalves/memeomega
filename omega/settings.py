@@ -64,6 +64,11 @@ DEFINITIONS: list[Setting] = [
             "Watch the friction - at $1, gas both legs plus DEX fee is about 11% to win back.", "Paper trading"),
     Setting("paper_max_positions", "int", config.PAPER_MAX_POSITIONS, "Maximum open positions",
             "Risk stop. 0 removes the limit.", "Paper trading"),
+    Setting("paper_max_per_symbol", "int", 1, "Maximum positions per symbol",
+            "A token is identified by its contract, never by its name - but four contracts sharing "
+            "one name are four tickets on the same hype, usually from the same deployer. It "
+            "happened: the same meme was bought four times across two chains, the addresses ending "
+            "in matching vanity suffixes. 0 removes the limit.", "Paper trading"),
     Setting("paper_min_volume_5m", "usd", config.PAPER_MIN_VOLUME_5M, "Entry: 5-minute volume floor",
             "The number this whole project exists to find. FLYBRAIN traded $36,796 in its first "
             "five minutes; a dead launch traded $3. Anything between separates that sample, which "

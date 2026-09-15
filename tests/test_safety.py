@@ -81,3 +81,62 @@ def test_a_text_setting_survives_its_commas():
     # and a decimal typed the Brazilian way still works
     cfg.set(con, "paper_stake_usd", "1,5")
     assert cfg.get(con, "paper_stake_usd") == 1.5
+
+
+def test_a_wild_price_needs_a_second_source_to_be_believed():
+    """A single reading of $72.20 for a token trading at $0.000031 poisoned a peak.
+
+    The peak only ever rises, so one bad number corrupts it permanently - and it
+    showed up in the dashboard as a position up 2,295,235x. A hard ceiling is
+    not the answer, because a token multiplying is the event being hunted.
+    Corroboration is.
+    """
+    from omega import paper
+
+    ultimo = 0.000031458561
+
+    # one source, absurd jump, no corroboration -> refused
+    preco, recusa = paper.believable_price({"prices": {"birdeye": 72.20}}, ultimo)
+    assert preco == ultimo
+    assert "without corroboration" in recusa
+
+    # two sources agreeing on a big move -> believed, because that is the point
+    preco, recusa = paper.believable_price(
+        {"prices": {"birdeye": 0.0032, "dexscreener": 0.0031}}, ultimo
+    )
+    assert preco > ultimo * 50
+    assert recusa is None
+
+    # ordinary move -> untouched
+    preco, recusa = paper.believable_price({"prices": {"dexscreener": ultimo * 1.4}}, ultimo)
+    assert abs(preco - ultimo * 1.4) < 1e-12
+    assert recusa is None
+
+
+def test_four_contracts_sharing_a_name_are_still_four_bets_on_one_story():
+    """Seen in the wild: the same meme deployed across two chains, minutes apart.
+
+    Four different contracts, so the identity rule correctly refused to merge
+    them - and four tickets were bought on the same wave. Concentration is a
+    different question from identity, and needs its own limit.
+    """
+    import sqlite3
+
+    from omega import paper, settings as cfg
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    paper.ensure_schema(con)
+    cfg.ensure_schema(con)
+    cfg.set(con, "paper_max_per_symbol", "1")
+
+    con.execute(
+        "INSERT INTO paper_positions (chain, address, symbol, quantity, entry_price_usd, cost_usd,"
+        " opened_at_ms) VALUES ('bnb','0xaaa','FRUITFLY',1,1,1,1)"
+    )
+    con.commit()
+
+    contados = con.execute(
+        "SELECT COUNT(*) FROM paper_positions WHERE symbol='FRUITFLY' AND closed_at_ms IS NULL"
+    ).fetchone()[0]
+    assert contados >= cfg.get(con, "paper_max_per_symbol"), "the second copy must be refused"

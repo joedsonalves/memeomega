@@ -210,6 +210,20 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     if teto_posicoes and abertas >= teto_posicoes:
         return _skip(con, chain, address, "position limit reached", {"open": abertas})
 
+    # Identity is the contract - but holding four contracts that share one name
+    # is four tickets on the same wave, and usually the same deployer running a
+    # copy farm. Seen: the same meme bought four times across two chains, the
+    # addresses ending in matching vanity suffixes.
+    teto_simbolo = settings.get(con, "paper_max_per_symbol")
+    if teto_simbolo and symbol:
+        iguais = con.execute(
+            "SELECT COUNT(*) FROM paper_positions WHERE symbol=? AND closed_at_ms IS NULL",
+            (symbol,),
+        ).fetchone()[0]
+        if iguais >= teto_simbolo:
+            return _skip(con, chain, address, "already holding this name",
+                         {"symbol": symbol, "held": iguais, "limit": teto_simbolo})
+
     preco = snapshot.get("price_usd")
     if not preco and vitals.candles:
         preco = next((c.close for c in reversed(vitals.candles) if c.close), None)
@@ -245,6 +259,47 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     con.execute("UPDATE paper_wallet SET cash_usd = cash_usd - ? WHERE id = 1", (stake + GAS_USD_PER_LEG,))
     con.commit()
     return Decision(True, motivo, {"stake_usd": stake, "price": preco_execucao})
+
+
+#: A reading this far from the last known price is not believed on its own.
+#: It has to be corroborated by a second source - because the whole point of
+#: this project is a token that multiplies, so a hard ceiling would reject
+#: exactly the event being hunted.
+PRICE_SANITY_RATIO = 50.0
+
+
+def believable_price(snapshot: dict, last_known: float | None) -> tuple[float | None, str | None]:
+    """The price to use, and why another one was refused.
+
+    A position showed a peak of 2,295,235x because one reading came back at
+    $72.20 for a token trading at $0.000031 - a different token entirely, or a
+    cached answer for one. The peak only ever rises, so a single bad number
+    poisons it permanently.
+
+    Corroboration decides it: a wild move confirmed by two sources is believed,
+    because that is the event this project exists to catch. Alone, it is not.
+    """
+    precos = (snapshot or {}).get("prices") or {}
+    if not precos:
+        valor = (snapshot or {}).get("price_usd")
+        return (valor, None) if valor else (None, None)
+
+    valores = sorted(precos.values())
+    mediana = valores[len(valores) // 2]
+    if not last_known:
+        return mediana, None
+
+    razao = max(mediana / last_known, last_known / mediana) if mediana and last_known else 1.0
+    if razao < PRICE_SANITY_RATIO:
+        return mediana, None
+
+    # wild move: believe it only if two sources say the same thing
+    if len(valores) >= 2 and max(valores) / min(valores) < 2.0:
+        return mediana, None
+    return last_known, (
+        f"refused a {razao:,.0f}x price jump reported by "
+        f"{', '.join(precos)} without corroboration ({precos})"
+    )
 
 
 def exit_reason(con, position, price: float, peak: float) -> str | None:
