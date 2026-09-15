@@ -1,0 +1,42 @@
+# --- secrets: never, under any circumstance ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+cookies/
+
+# --- local data: the database is evidence, not source code ---
+data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+archive/
+
+# --- python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# --- editors / os ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- obsidian workspace state (the notes ARE tracked, the UI state is not) ---
+MemeOmega-Vault/.obsidian/workspace*
+MemeOmega-Vault/.obsidian/cache
+MemeOmega-Vault/.trash/
+
+# --- logs and scratch ---
+*.log
+scratch/
