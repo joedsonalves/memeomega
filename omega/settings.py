@@ -70,6 +70,14 @@ DEFINITIONS: list[Setting] = [
             "is another way of saying the sample does not choose one yet.", "Paper trading"),
     Setting("paper_max_silent_minutes", "int", config.PAPER_MAX_SILENT_MINUTES, "Entry: silent minutes allowed",
             "Of the first five minutes, how many may have no trade at all. FLYBRAIN had none.", "Paper trading"),
+    Setting("paper_min_peak_multiple", "float", 1.2, "Entry: minimum peak in the window",
+            "The price must actually have GONE UP. Volume alone bought a token that traded $24,449 "
+            "in five minutes while falling 47% from its first bar - noise is not direction. "
+            "FLYBRAIN reached 3.82x by minute five; the launch that was dumping reached 1.00x.", "Paper trading"),
+    Setting("paper_max_drawdown", "pct", 0.35, "Entry: maximum fall from the first bar",
+            "Refuse a launch already this far below the price of its own first candle. It is the "
+            "same lesson from the other side: a token being sold into from minute one is not a "
+            "launch that is starting, it is one that already ended.", "Paper trading"),
 
     # --- exit ---
     Setting("paper_target_pct", "pct", config.PAPER_TARGET_PCT, "Hold until (%)",

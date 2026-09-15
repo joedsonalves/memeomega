@@ -182,6 +182,20 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
         return _skip(con, chain, address, "too many silent minutes",
                      {"silent": janela.silent_minutes, "limit": limite_mudos})
 
+    # Volume says somebody is trading. These two say which way, and skipping
+    # them bought a launch that traded $24,449 while falling 47% from its own
+    # first bar.
+    pico_minimo = settings.get(con, "paper_min_peak_multiple")
+    if pico_minimo and (janela.peak_multiple or 0) < pico_minimo:
+        return _skip(con, chain, address, "loud but going nowhere",
+                     {"peak_multiple": janela.peak_multiple, "floor": pico_minimo})
+
+    queda_maxima = settings.get(con, "paper_max_drawdown")
+    movimento = vitals.move_from_open()
+    if queda_maxima and movimento is not None and movimento < (1 - queda_maxima):
+        return _skip(con, chain, address, "already being sold into",
+                     {"move_from_open": movimento, "limit": 1 - queda_maxima})
+
     ja_aberta = con.execute(
         "SELECT 1 FROM paper_positions WHERE chain=? AND address=? AND closed_at_ms IS NULL",
         (chain, address.lower()),

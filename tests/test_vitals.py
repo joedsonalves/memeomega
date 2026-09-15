@@ -146,3 +146,29 @@ def test_an_explicit_zero_still_counts_as_silence():
     janela = measure(serie, BIRTH, now_ms=base + 6 * MINUTE).window(5)
     assert janela.minutes_traded == 1
     assert janela.volume_known is True
+
+
+def test_volume_without_direction_is_not_a_signal():
+    """The mistake that bought OVER: $24,449 traded while falling 47%.
+
+    Five minutes of real volume, no silent minute, and the price never once
+    exceeded its own opening bar. Loud and finished at the same time.
+    """
+    base = (BIRTH // MINUTE) * MINUTE
+    caindo = [
+        Candle(base + 0 * MINUTE, close=1.14e-05, volume=9101.0),
+        Candle(base + 1 * MINUTE, close=5.93e-06, volume=9845.0),
+        Candle(base + 2 * MINUTE, close=5.96e-06, volume=4749.0),
+        Candle(base + 3 * MINUTE, close=6.80e-06, volume=345.0),
+        Candle(base + 4 * MINUTE, close=6.03e-06, volume=406.0),
+    ]
+    v = measure(caindo, BIRTH, now_ms=base + 6 * MINUTE)
+    janela = v.window(5)
+
+    assert janela.volume_usd > 24000, "the volume was real"
+    assert janela.silent_minutes == 0, "and every minute traded"
+    assert janela.peak_multiple == 1.0, "but it never beat its own first bar"
+    assert v.move_from_open() < 0.55, "it was almost halved"
+
+    # the old rule - volume and silence only - would have bought this
+    assert looks_alive(v, min_volume_usd=2000.0, max_silent_minutes=3) is True
