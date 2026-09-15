@@ -93,3 +93,28 @@ def test_candles_travel_with_the_measurement():
     """So that fixing a counting bug never costs API quota again."""
     v = measure(candles((0, 10.0), (1, 20.0)), BIRTH)
     assert len(v.as_dict()["candles"]) == 2
+
+
+def test_a_minute_that_has_not_happened_is_not_a_silent_minute():
+    """Measuring a token one minute old reported four silent minutes out of five.
+
+    Every launch looked dead on arrival, because the future was being filed as
+    evidence that nobody traded it. A window that has not elapsed is incomplete,
+    and an incomplete window never passes the entry rule.
+    """
+    born = BIRTH
+    serie = candles((0, 5000.0))
+    um_minuto_depois = (born // MINUTE) * MINUTE + 90_000
+
+    v = measure(serie, born, now_ms=um_minuto_depois)
+    janela = v.window(5)
+    assert janela.complete is False
+    assert janela.elapsed_minutes == 1
+    assert janela.silent_minutes == 0, "four minutes that have not happened are not silence"
+    assert looks_alive(v, min_volume_usd=1000.0, max_silent_minutes=1) is False
+
+    # once the five minutes have actually passed, the same series is judged
+    cinco_depois = (born // MINUTE) * MINUTE + 6 * MINUTE
+    janela_cheia = measure(serie, born, now_ms=cinco_depois).window(5)
+    assert janela_cheia.complete is True
+    assert janela_cheia.silent_minutes == 4

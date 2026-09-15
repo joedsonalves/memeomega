@@ -50,6 +50,25 @@ DEXSCREENER_RPM = number("DEXSCREENER_RPM", 300)
 DB_PATH = ROOT / text("OMEGA_DB_PATH", "data/memeomega.db")
 CYCLE_SECONDS = number("OMEGA_CYCLE_SECONDS", 120)
 
+# --- paper trading: fictitious money, no wallet, no chain interaction ---
+PAPER_TRADING = text("PAPER_TRADING", "true").lower() in ("1", "true", "yes", "on")
+PAPER_START_USD = float(text("PAPER_START_USD", "100") or 100)
+PAPER_STAKE_USD = float(text("PAPER_STAKE_USD", "1") or 1)
+PAPER_MAX_POSITIONS = number("PAPER_MAX_POSITIONS", 25)
+# Entry: the first-five-minutes rule. The floor is a guess on purpose - finding
+# the number that belongs here is what this whole project is for.
+PAPER_MIN_VOLUME_5M = float(text("PAPER_MIN_VOLUME_5M", "2000") or 2000)
+PAPER_MAX_SILENT_MINUTES = number("PAPER_MAX_SILENT_MINUTES", 3)
+# Exit: hold to the target, then give back half of everything above it.
+# 30.0 = +3000%. Peak +5000% closes at +4000%; peak +10000% closes at +6500%.
+PAPER_TARGET_PCT = float(text("PAPER_TARGET_PCT", "30") or 30)
+PAPER_GIVEBACK_PCT = float(text("PAPER_GIVEBACK_PCT", "0.5") or 0.5)
+PAPER_STOP_LOSS_PCT = float(text("PAPER_STOP_LOSS_PCT", "0") or 0)     # 0 = off, -0.8 = -80%
+PAPER_TIME_STOP_HOURS = float(text("PAPER_TIME_STOP_HOURS", "0") or 0)  # 0 = off
+
+# --- dashboard ---
+WEB_PORT = number("OMEGA_WEB_PORT", 8500)
+
 # Chains this project cares about, in the order they matter. Robinhood leads
 # because that is where the launches whales actually bought were born - and
 # only Mobula, Codex and DexScreener cover it at all.

@@ -177,7 +177,8 @@ def save_usage(con, reports: list[dict]) -> None:
     con.commit()
 
 
-def pending_measurement(con, max_age_minutes: float, limit: int = 25) -> list[sqlite3.Row]:
+def pending_measurement(con, max_age_minutes: float, limit: int = 25,
+                        min_age_minutes: float = 0.0) -> list[sqlite3.Row]:
     """Launches never measured yet, youngest first - the portrait is perishable.
 
     A birth in the FUTURE is bad data, never a very new token: it means a source
@@ -186,7 +187,8 @@ def pending_measurement(con, max_age_minutes: float, limit: int = 25) -> list[sq
     would be filed as "this launch never traded".
     """
     oldest = now_ms() - int(max_age_minutes * 60_000)
-    newest = now_ms() + 60_000
+    # young enough to still matter, old enough for the window to exist
+    newest = now_ms() - int(min_age_minutes * 60_000)
     return con.execute(
         "SELECT * FROM launches l"
         " WHERE l.born_at_ms IS NOT NULL AND l.born_at_ms BETWEEN ? AND ?"

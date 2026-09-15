@@ -22,6 +22,7 @@ that were paid for in wrong conclusions, not in theory:
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 WINDOWS = (1, 3, 5, 15)
@@ -43,6 +44,11 @@ class Window:
     minutes_traded: int
     silent_minutes: int
     peak_multiple: float | None
+    # A minute that has not happened yet is not a silent minute. Measuring a
+    # token 30 seconds old was reporting "4 of 5 minutes silent" for every
+    # single launch - the future, filed as evidence of death.
+    complete: bool = True
+    elapsed_minutes: int = 0
 
 
 @dataclass
@@ -73,6 +79,8 @@ class Vitals:
                     "minutes_traded": w.minutes_traded,
                     "silent_minutes": w.silent_minutes,
                     "peak_multiple": w.peak_multiple,
+                    "complete": w.complete,
+                    "elapsed_minutes": w.elapsed_minutes,
                 }
                 for w in self.windows.values()
             },
@@ -94,8 +102,14 @@ def measure(
     source: str | None = None,
     windows: tuple[int, ...] = WINDOWS,
     keep_candles: int = 25,
+    now_ms: int | None = None,
 ) -> Vitals:
-    """Build the first-minutes portrait from 1-minute candles since birth."""
+    """Build the first-minutes portrait from 1-minute candles since birth.
+
+    `now_ms` decides which windows have actually elapsed. Without it a token
+    measured one minute after birth reports four silent minutes out of five,
+    and the future gets filed as evidence that nobody traded it.
+    """
     if not candles:
         return Vitals(no_data=True, reason="no_candles", source=source)
 
@@ -110,6 +124,9 @@ def measure(
         candles=ordered[:keep_candles],
     )
 
+    agora = now_ms if now_ms is not None else int(time.time() * 1000)
+    decorridos = max(0, int((agora - anchor) // 60_000))
+
     for minutes in windows:
         limit = anchor + minutes * 60_000
         inside = [c for c in ordered if anchor <= c.ts_ms < limit]
@@ -118,12 +135,16 @@ def measure(
         }
         traded = {i for i in traded if 0 <= i < minutes}
         closes = [c.close for c in inside if c.close]
+        # silence is only counted over minutes that have already happened
+        vividos = min(minutes, decorridos)
         vitals.windows[minutes] = Window(
             minutes=minutes,
             volume_usd=sum((c.volume or 0.0) for c in inside),
             minutes_traded=len(traded),
-            silent_minutes=max(0, minutes - len(traded)),
+            silent_minutes=max(0, vividos - len(traded)),
             peak_multiple=(max(closes) / base) if (closes and base) else None,
+            complete=decorridos >= minutes,
+            elapsed_minutes=vividos,
         )
     return vitals
 
@@ -137,6 +158,7 @@ def looks_alive(vitals: Vitals, min_volume_usd: float, max_silent_minutes: int, 
     if vitals.no_data:
         return False
     w = vitals.window(window)
-    if w is None:
+    if w is None or not w.complete:
+        # an unfinished window is not evidence either way
         return False
     return w.volume_usd >= min_volume_usd and w.silent_minutes <= max_silent_minutes
