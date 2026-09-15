@@ -57,7 +57,7 @@ class GeckoTerminal(Source):
         for linha in lista:
             ts = int(linha[0]) * 1000
             if from_ms <= ts <= to_ms:
-                velas.append(Candle(ts_ms=ts, close=_float(linha[4]), volume=_float(linha[5]) or 0.0))
+                velas.append(Candle(ts_ms=ts, close=_float(linha[4]), volume=_float(linha[5])))
         return velas
 
 

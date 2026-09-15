@@ -20,9 +20,14 @@ from .sources.mobula import Mobula
 
 def build_sources() -> list:
     fontes = [
+        # paced: the monthly allowance spread across the month, so a metered
+        # source answers roughly once every four minutes instead of emptying
+        # itself in an afternoon
         Codex(Budget("codex", config.CODEX_MONTHLY_CREDITS, requests_per_minute=120)),
         Mobula(Budget("mobula", config.MOBULA_MONTHLY_CREDITS, requests_per_minute=55)),
-        Birdeye(Budget("birdeye", None, requests_per_minute=config.BIRDEYE_RPM)),
+        # no month to pace against - only a per-minute ceiling, kept under the
+        # published one because it is shared across every key on the account
+        Birdeye(Budget("birdeye", None, requests_per_minute=max(1, config.BIRDEYE_RPM // 2))),
         GeckoTerminal(Budget("geckoterminal", None, requests_per_minute=config.GECKOTERMINAL_RPM)),
         DexScreener(Budget("dexscreener", None, requests_per_minute=config.DEXSCREENER_RPM)),
     ]

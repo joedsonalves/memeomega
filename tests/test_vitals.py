@@ -118,3 +118,31 @@ def test_a_minute_that_has_not_happened_is_not_a_silent_minute():
     janela_cheia = measure(serie, born, now_ms=cinco_depois).window(5)
     assert janela_cheia.complete is True
     assert janela_cheia.silent_minutes == 4
+
+
+def test_unreported_volume_is_not_zero_volume():
+    """Birdeye omits vUsd on some pairs. Zero there is a lie with a straight face.
+
+    A bar that exists is a minute that traded - the series is sparse precisely
+    because a silent minute produces no bar - so presence counts even when the
+    provider forgets the volume. But an unknown volume can never pass the entry
+    rule, because nothing was read.
+    """
+    base = (BIRTH // MINUTE) * MINUTE
+    sem_volume = [Candle(ts_ms=base + m * MINUTE, close=1.0 + m, volume=None) for m in range(5)]
+    v = measure(sem_volume, BIRTH, now_ms=base + 6 * MINUTE)
+    janela = v.window(5)
+
+    assert janela.minutes_traded == 5, "five bars exist, so five minutes traded"
+    assert janela.silent_minutes == 0
+    assert janela.volume_known is False
+    assert janela.peak_multiple == 5.0
+    assert looks_alive(v, min_volume_usd=0.0, max_silent_minutes=5) is False
+
+
+def test_an_explicit_zero_still_counts_as_silence():
+    base = (BIRTH // MINUTE) * MINUTE
+    serie = [Candle(base, 1.0, 100.0), Candle(base + MINUTE, 1.0, 0.0)]
+    janela = measure(serie, BIRTH, now_ms=base + 6 * MINUTE).window(5)
+    assert janela.minutes_traded == 1
+    assert janela.volume_known is True

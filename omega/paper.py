@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from . import config, safety as safety_mod, store
+from . import config, safety as safety_mod, settings, store
 
 # --- what a trade costs, modelled ---
 DEX_FEE_PCT = 0.005          # each leg
@@ -147,7 +147,7 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     that gets asked constantly, and reconstructing the answer later from logs is
     how people end up guessing.
     """
-    if not config.PAPER_TRADING:
+    if not settings.get(con, "paper_trading"):
         return Decision(False, "paper trading is off")
 
     snapshot = snapshot or {}
@@ -155,6 +155,8 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
 
     if assessment.verdict == safety_mod.BLOCKED:
         return _skip(con, chain, address, "safety: BLOCKED", assessment.as_dict())
+    if assessment.verdict == safety_mod.SUSPECT and settings.get(con, "safety_block_on_suspect"):
+        return _skip(con, chain, address, "safety: SUSPECT refused", assessment.as_dict())
 
     # Fictitious money, so SUSPECT and UNKNOWN are allowed through and marked -
     # otherwise nothing on Robinhood Chain could ever be studied, since
@@ -171,12 +173,14 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
         # arithmetic: there is nothing to judge
         return _skip(con, chain, address, "window not elapsed yet",
                      {"elapsed_minutes": janela.elapsed_minutes})
-    if janela.volume_usd < config.PAPER_MIN_VOLUME_5M:
+    piso = settings.get(con, "paper_min_volume_5m")
+    if janela.volume_usd < piso:
         return _skip(con, chain, address, "too quiet",
-                     {"volume_5m": janela.volume_usd, "floor": config.PAPER_MIN_VOLUME_5M})
-    if janela.silent_minutes > config.PAPER_MAX_SILENT_MINUTES:
+                     {"volume_5m": janela.volume_usd, "floor": piso})
+    limite_mudos = settings.get(con, "paper_max_silent_minutes")
+    if janela.silent_minutes > limite_mudos:
         return _skip(con, chain, address, "too many silent minutes",
-                     {"silent": janela.silent_minutes, "limit": config.PAPER_MAX_SILENT_MINUTES})
+                     {"silent": janela.silent_minutes, "limit": limite_mudos})
 
     ja_aberta = con.execute(
         "SELECT 1 FROM paper_positions WHERE chain=? AND address=? AND closed_at_ms IS NULL",
@@ -188,7 +192,8 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     abertas = con.execute(
         "SELECT COUNT(*) FROM paper_positions WHERE closed_at_ms IS NULL"
     ).fetchone()[0]
-    if config.PAPER_MAX_POSITIONS and abertas >= config.PAPER_MAX_POSITIONS:
+    teto_posicoes = settings.get(con, "paper_max_positions")
+    if teto_posicoes and abertas >= teto_posicoes:
         return _skip(con, chain, address, "position limit reached", {"open": abertas})
 
     preco = snapshot.get("price_usd")
@@ -198,7 +203,7 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
         return _skip(con, chain, address, "no price to enter at")
 
     carteira = wallet(con)
-    stake = min(config.PAPER_STAKE_USD, carteira["cash_usd"] - GAS_USD_PER_LEG)
+    stake = min(settings.get(con, "paper_stake_usd"), carteira["cash_usd"] - GAS_USD_PER_LEG)
     if stake <= 0:
         return _skip(con, chain, address, "out of cash", {"cash": carteira["cash_usd"]})
 
@@ -228,7 +233,7 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     return Decision(True, motivo, {"stake_usd": stake, "price": preco_execucao})
 
 
-def exit_reason(position, price: float, peak: float) -> str | None:
+def exit_reason(con, position, price: float, peak: float) -> str | None:
     """Hold until the target, then give back half of the excess. Nothing else.
 
     floor = target + (peak_gain - target) x (1 - giveback)
@@ -239,17 +244,19 @@ def exit_reason(position, price: float, peak: float) -> str | None:
     variacao = (price - entrada) / entrada
     ganho_pico = (max(peak, price) - entrada) / entrada
 
-    if config.PAPER_STOP_LOSS_PCT < 0 and variacao <= config.PAPER_STOP_LOSS_PCT:
+    stop = settings.get(con, "paper_stop_loss_pct")
+    if stop < 0 and variacao <= stop:
         return f"stop-loss ({variacao:.0%})"
-    if config.PAPER_TIME_STOP_HOURS > 0:
+    tempo = settings.get(con, "paper_time_stop_hours")
+    if tempo > 0:
         horas = (store.now_ms() - position["opened_at_ms"]) / 3_600_000
-        if horas > config.PAPER_TIME_STOP_HOURS:
+        if horas > tempo:
             return f"time-stop ({horas:.1f}h)"
 
-    alvo = config.PAPER_TARGET_PCT
+    alvo = settings.get(con, "paper_target_pct")
     if ganho_pico < alvo:
         return None
-    piso = alvo + (ganho_pico - alvo) * (1 - config.PAPER_GIVEBACK_PCT)
+    piso = alvo + (ganho_pico - alvo) * (1 - settings.get(con, "paper_giveback_pct"))
     if variacao <= piso:
         return (f"target reached and given back: peak +{ganho_pico:.0%}, now {variacao:+.0%}, "
                 f"floor +{piso:.0%}")

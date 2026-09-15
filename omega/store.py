@@ -198,6 +198,31 @@ def pending_measurement(con, max_age_minutes: float, limit: int = 25,
     ).fetchall()
 
 
+def pending_by_chain(con, chains, max_age_minutes: float, min_age_minutes: float,
+                     per_chain: int) -> list:
+    """The measurement queue, shared fairly between chains.
+
+    Taking the youngest launches overall sounds neutral and is not: Robinhood
+    Chain produces a launch every few seconds while Base produces one every few
+    minutes, so a global "youngest first" gave Robinhood every slot and the
+    other chains were never measured at all. The dashboard showed one chain and
+    it looked like a coverage problem - it was a queue problem.
+    """
+    saida = []
+    for chain in chains:
+        oldest = now_ms() - int(max_age_minutes * 60_000)
+        newest = now_ms() - int(min_age_minutes * 60_000)
+        saida.extend(con.execute(
+            "SELECT * FROM launches l"
+            " WHERE l.chain = ? AND l.born_at_ms IS NOT NULL AND l.born_at_ms BETWEEN ? AND ?"
+            " AND NOT EXISTS (SELECT 1 FROM vitals v WHERE v.chain=l.chain AND v.address=l.address"
+            "                 AND v.no_data=0)"
+            " ORDER BY l.born_at_ms DESC LIMIT ?",
+            (chain, oldest, newest, per_chain),
+        ).fetchall())
+    return saida
+
+
 def suspicious_births(con) -> int:
     """How many launches claim to be born in the future - a data-quality alarm."""
     return con.execute(
