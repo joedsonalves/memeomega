@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from . import config, paper, settings, store
+from . import config, paper, review, settings, store
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -60,6 +60,13 @@ PAGE = """<!doctype html>
   .pill.BLOCKED { color: var(--down); border-color: var(--down); }
   .pill.SUSPECT, .pill.UNKNOWN { color: var(--warn); border-color: var(--warn); }
   .empty { color: var(--dim); padding: 8px 0; }
+  .achado { border-left: 3px solid var(--line); background: var(--card); border-radius: 6px;
+            padding: 9px 12px; margin-bottom: 8px; font-size: 12.5px; }
+  .achado b { display: block; margin-bottom: 2px; }
+  .achado.critical { border-left-color: var(--down); } .achado.critical b { color: var(--down); }
+  .achado.warning { border-left-color: var(--warn); } .achado.warning b { color: var(--warn); }
+  .achado.note { border-left-color: var(--dim); } .achado.note b { color: var(--dim); }
+  .achado span { color: var(--dim); }
   .cfg-group { margin-bottom: 16px; }
   .cfg-group h3 { font-size: 10.5px; letter-spacing: 1.4px; text-transform: uppercase;
                   color: var(--accent); margin: 0 0 8px; }
@@ -89,6 +96,7 @@ PAGE = """<!doctype html>
   </header>
   <p class="sub">Hunting the launch that goes somewhere. Fictitious money, no wallet, no chain interaction.</p>
 
+  <div id="review"></div>
   <div class="tiles" id="tiles"></div>
 
   <div class="card">
@@ -134,10 +142,17 @@ const $ = (id) => document.getElementById(id);
 const usd = (v) => v === null || v === undefined ? '—'
   : (v >= 1000 || v <= -1000) ? '$' + Math.round(v).toLocaleString('en-US')
   : '$' + Number(v).toFixed(2);
-// One format for every price. Mixing 0.0001388 with 3.725e-7 in the same
-// column makes two numbers of the same kind look like different things.
-const preco = (v) => v === null || v === undefined ? '—'
-  : Math.abs(v) < 0.001 ? Number(v).toExponential(3) : Number(v).toPrecision(6);
+// Prices are read by a person, not parsed by a machine: plain decimals, never
+// scientific notation. A memecoin at 0.0000000047 is long and it is also what
+// the price IS - writing it as 4.7e-9 makes the reader do the conversion, and
+// puts two numbers of the same kind in two different alphabets.
+const preco = (v) => {
+  if (v === null || v === undefined) return '—';
+  const n = Number(v);
+  if (n === 0) return '0';
+  const casas = Math.min(18, Math.max(2, 4 - Math.floor(Math.log10(Math.abs(n)))));
+  return n.toFixed(casas).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+};
 const esc = (s) => String(s ?? '').replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
 const sign = (v) => v > 0 ? 'up' : v < 0 ? 'down' : 'dim';
 
@@ -195,6 +210,9 @@ function tabela(colunas, linhas, render) {
 
 async function carregar() {
   const d = await (await fetch('/api/state')).json();
+  $('review').innerHTML = (d.review || []).map(a =>
+    `<div class="achado ${esc(a.level)}"><b>${esc(a.title)}</b><span>${esc(a.detail)}</span></div>`).join('');
+
   const c = d.wallet;
   const equity = c.cash_usd + (d.positions_value_usd || 0);
   $('tiles').innerHTML = [
@@ -381,6 +399,7 @@ def _state() -> dict:
     }
     con2 = con
     resultado = {
+        "review": review.as_dicts(con),
         "wallet": carteira, "positions": posicoes, "positions_value_usd": valor_aberto,
         "trades": trades, "loudest": loudest, "skips": skips, "budget": budget, "counts": contagens,
         "rules": {

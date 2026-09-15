@@ -90,6 +90,14 @@ DEFINITIONS: list[Setting] = [
     Setting("paper_giveback_pct", "pct", config.PAPER_GIVEBACK_PCT, "Give back above target (%)",
             "Past the target, close when the gain has given back this share of everything above it. "
             "With 3000 and 50: a peak of +5000% closes at +4000%, a peak of +10000% at +6500%.", "Exit"),
+    Setting("paper_rug_exit", "bool", True, "Close when the pool is gone",
+            "Not a stop-loss: holding a rugged token is not holding a position, it is holding "
+            "nothing. Measured on the first day - two copies of the same meme pulled liquidity "
+            "fifteen minutes after purchase, from $25,835 to zero, and the hold-to-+3000% rule "
+            "rode both to nothing because the target was never going to arrive.", "Exit"),
+    Setting("paper_rug_liquidity_usd", "usd", 250.0, "Pool considered gone below (US$)",
+            "Liquidity under this, or a price at less than 1% of entry with nobody buying, is read "
+            "as the pool being pulled rather than as a price move.", "Exit"),
     Setting("paper_stop_loss_pct", "pct", config.PAPER_STOP_LOSS_PCT, "Stop-loss (%)",
             "0 is off, which is the rule as stated. Know what that means: since the target is "
             "almost never reached, a position with no stop and no time-stop has no exit at all.", "Exit"),
