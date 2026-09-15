@@ -1,0 +1,203 @@
+"""Storage: plain sqlite3, no ORM, no dependency to install.
+
+Two decisions worth stating. First, a measurement is never overwritten - every
+reading is a new row, because the same launch measured at minute 5 and at minute
+30 are different facts and the second does not correct the first. Second, the
+raw candles are stored with the measurement, so a counting bug can be fixed
+without spending API quota to fetch the same minutes again.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from . import config
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS launches (
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  symbol TEXT,
+  name TEXT,
+  born_at_ms INTEGER,
+  first_seen_ms INTEGER NOT NULL,
+  seen_by TEXT NOT NULL,          -- json list: agreement between sources is a signal
+  liquidity_usd REAL,
+  pool TEXT,
+  PRIMARY KEY (chain, address)
+);
+
+CREATE TABLE IF NOT EXISTS vitals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  taken_at_ms INTEGER NOT NULL,
+  age_minutes REAL,
+  source TEXT,
+  no_data INTEGER NOT NULL DEFAULT 0,
+  reason TEXT,
+  bars INTEGER,
+  payload TEXT NOT NULL            -- full portrait, raw candles included
+);
+CREATE INDEX IF NOT EXISTS ix_vitals_token ON vitals (chain, address);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  taken_at_ms INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_snapshots_token ON snapshots (chain, address);
+
+CREATE TABLE IF NOT EXISTS outcomes (
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  measured_at_ms INTEGER NOT NULL,
+  peak_multiple REAL,
+  minutes_to_peak REAL,
+  last_multiple REAL,
+  source TEXT,
+  payload TEXT,
+  PRIMARY KEY (chain, address)
+);
+
+CREATE TABLE IF NOT EXISTS safety (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  taken_at_ms INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  tradeable INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_safety_token ON safety (chain, address);
+
+CREATE TABLE IF NOT EXISTS api_usage (
+  source TEXT NOT NULL,
+  month TEXT NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (source, month)
+);
+"""
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    destino = Path(path or config.DB_PATH)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(destino, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.executescript(ESQUEMA)
+    return con
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def record_launch(con, launch, seen_by: list[str], pool: str | None = None) -> None:
+    linha = con.execute(
+        "SELECT seen_by FROM launches WHERE chain=? AND address=?",
+        (launch.chain, launch.address.lower()),
+    ).fetchone()
+    if linha:
+        vistos = sorted(set(json.loads(linha["seen_by"])) | set(seen_by))
+        con.execute(
+            "UPDATE launches SET seen_by=?, symbol=COALESCE(symbol,?), born_at_ms=COALESCE(born_at_ms,?),"
+            " liquidity_usd=COALESCE(?, liquidity_usd), pool=COALESCE(pool,?) WHERE chain=? AND address=?",
+            (json.dumps(vistos), launch.symbol, launch.born_at_ms, launch.liquidity_usd, pool,
+             launch.chain, launch.address.lower()),
+        )
+    else:
+        con.execute(
+            "INSERT INTO launches (chain, address, symbol, name, born_at_ms, first_seen_ms, seen_by, liquidity_usd, pool)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (launch.chain, launch.address.lower(), launch.symbol, launch.name, launch.born_at_ms,
+             now_ms(), json.dumps(sorted(set(seen_by))), launch.liquidity_usd, pool),
+        )
+    con.commit()
+
+
+def record_vitals(con, chain: str, address: str, vitals, age_minutes: float | None) -> None:
+    con.execute(
+        "INSERT INTO vitals (chain, address, taken_at_ms, age_minutes, source, no_data, reason, bars, payload)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (chain, address.lower(), now_ms(), age_minutes, vitals.source, int(vitals.no_data),
+         vitals.reason, vitals.bars, json.dumps(vitals.as_dict())),
+    )
+    con.commit()
+
+
+def record_snapshot(con, chain: str, address: str, payload: dict) -> None:
+    con.execute(
+        "INSERT INTO snapshots (chain, address, taken_at_ms, source, payload) VALUES (?,?,?,?,?)",
+        (chain, address.lower(), now_ms(), payload.get("source", "?"), json.dumps(payload)),
+    )
+    con.commit()
+
+
+def record_outcome(con, chain: str, address: str, peak: float | None, minutes_to_peak: float | None,
+                   last: float | None, source: str | None, payload: dict | None = None) -> None:
+    con.execute(
+        "INSERT OR REPLACE INTO outcomes (chain, address, measured_at_ms, peak_multiple, minutes_to_peak,"
+        " last_multiple, source, payload) VALUES (?,?,?,?,?,?,?,?)",
+        (chain, address.lower(), now_ms(), peak, minutes_to_peak, last, source, json.dumps(payload or {})),
+    )
+    con.commit()
+
+
+def record_safety(con, chain: str, address: str, assessment) -> None:
+    """Every assessment is kept, including the ones that could not decide.
+
+    A token that came back UNKNOWN twice and CLEAN once is a different story
+    from one that was always CLEAN, and only the history tells them apart.
+    """
+    con.execute(
+        "INSERT INTO safety (chain, address, taken_at_ms, verdict, tradeable, payload) VALUES (?,?,?,?,?,?)",
+        (chain, address.lower(), now_ms(), assessment.verdict, int(assessment.tradeable),
+         json.dumps(assessment.as_dict())),
+    )
+    con.commit()
+
+
+def save_usage(con, reports: list[dict]) -> None:
+    from datetime import datetime, timezone
+
+    mes = datetime.now(timezone.utc).strftime("%Y-%m")
+    for r in reports:
+        con.execute(
+            "INSERT INTO api_usage (source, month, calls) VALUES (?,?,?)"
+            " ON CONFLICT(source, month) DO UPDATE SET calls=excluded.calls",
+            (r["source"], mes, r["spent"]),
+        )
+    con.commit()
+
+
+def pending_measurement(con, max_age_minutes: float, limit: int = 25) -> list[sqlite3.Row]:
+    """Launches never measured yet, youngest first - the portrait is perishable.
+
+    A birth in the FUTURE is bad data, never a very new token: it means a source
+    reported a naive timestamp and somebody read it in local time. Asking for
+    candles from a minute that has not happened returns nothing, and "nothing"
+    would be filed as "this launch never traded".
+    """
+    oldest = now_ms() - int(max_age_minutes * 60_000)
+    newest = now_ms() + 60_000
+    return con.execute(
+        "SELECT * FROM launches l"
+        " WHERE l.born_at_ms IS NOT NULL AND l.born_at_ms BETWEEN ? AND ?"
+        " AND NOT EXISTS (SELECT 1 FROM vitals v WHERE v.chain=l.chain AND v.address=l.address AND v.no_data=0)"
+        " ORDER BY l.born_at_ms DESC LIMIT ?",
+        (oldest, newest, limit),
+    ).fetchall()
+
+
+def suspicious_births(con) -> int:
+    """How many launches claim to be born in the future - a data-quality alarm."""
+    return con.execute(
+        "SELECT COUNT(*) FROM launches WHERE born_at_ms > ?", (now_ms() + 60_000,)
+    ).fetchone()[0]
