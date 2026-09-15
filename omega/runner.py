@@ -32,6 +32,25 @@ PORTRAIT_MIN_AGE_MINUTES = 6.0
 DISCOVERY_MIN_VOLUME_5M = 50.0
 
 
+def only_one_runner(port: int = 8501):
+    """Refuse to start when another runner already is.
+
+    Two loops running at once is not twice the collection - it is the same work
+    done twice out of the same monthly allowance, and a log so interleaved that
+    it took a second look to notice. A bound socket is the lock: it cannot go
+    stale, because it dies with the process holding it.
+    """
+    import socket
+
+    trava = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        trava.bind(("127.0.0.1", port))
+    except OSError:
+        return None
+    trava.listen(1)
+    return trava  # kept alive for the life of the process, on purpose
+
+
 def log(mensagem: str) -> None:
     carimbo = datetime.now(timezone.utc).strftime("%H:%M:%S")
     print(f"[{carimbo}] {mensagem}", flush=True)
@@ -40,6 +59,9 @@ def log(mensagem: str) -> None:
 def cycle(sources, con) -> dict:
     resumo = {"discovered": 0, "measured": 0, "no_data": 0, "matured": 0}
     chains = settings.chains(con)
+    pedidas = str(settings.get(con, "chains"))
+    if len(chains) != len([c for c in pedidas.split(",") if c.strip()]):
+        log(f"WARNING: the configured chains ({pedidas!r}) are not all recognised - hunting {chains}")
     piso_descoberta = settings.get(con, "discovery_min_volume_5m")
 
     for chain in chains:
@@ -157,6 +179,11 @@ def main() -> None:
     parser.add_argument("--loop", action="store_true", help="keep running")
     parser.add_argument("--seconds", type=int, default=0, help="override the configured cycle")
     args = parser.parse_args()
+
+    trava = only_one_runner()
+    if trava is None:
+        log("another runner is already collecting - this one is stepping aside")
+        return
 
     sources = build_sources()
     if not sources:
