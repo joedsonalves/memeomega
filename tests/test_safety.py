@@ -57,3 +57,27 @@ def test_unsupported_chain_is_unknown_not_clean():
     verificacao = safety.honeypot_is("robinhood", "0xabc")
     assert verificacao.verdict == safety.UNKNOWN
     assert "not covered" in verificacao.detail
+
+
+def test_a_text_setting_survives_its_commas():
+    """The comma-to-dot swap is for decimals, and it ate the chain list.
+
+    "robinhood,solana,bnb,base" was stored as "robinhood.solana.bnb.base". The
+    save reported success, the value looked plausible, and the hunt silently
+    stopped discovering anything - the same failure mode this project exists to
+    prevent, written into the settings layer.
+    """
+    import sqlite3
+
+    from omega import settings as cfg
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    cfg.ensure_schema(con)
+
+    cfg.set(con, "chains", "robinhood,solana,bnb,base")
+    assert cfg.chains(con) == ("robinhood", "solana", "bnb", "base")
+
+    # and a decimal typed the Brazilian way still works
+    cfg.set(con, "paper_stake_usd", "1,5")
+    assert cfg.get(con, "paper_stake_usd") == 1.5

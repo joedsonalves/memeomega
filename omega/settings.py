@@ -141,9 +141,20 @@ def get(con, key: str) -> Any:
 
 
 def set(con, key: str, value: Any) -> Any:
-    """`value` arrives as typed in the form (a pct as 50, not 0.5)."""
+    """`value` arrives as typed in the form (a pct as 50, not 0.5).
+
+    The comma-to-dot swap exists so "1,5" can be typed for a decimal - and it
+    applies ONLY to numbers. Applied to text it turned the chain list
+    "robinhood,solana,bnb,base" into "robinhood.solana.bnb.base", the save
+    reported success, the value looked plausible, and discovery stopped finding
+    anything at all. The same failure this project is built against, this time
+    written by me into the settings layer.
+    """
     definition = BY_KEY[key]
-    converted = _convert(definition, str(value).strip().replace(",", "."))
+    bruto = str(value).strip()
+    if definition.kind in ("int", "float", "usd", "pct"):
+        bruto = bruto.replace(",", ".")
+    converted = _convert(definition, bruto)
     ensure_schema(con)
     con.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?)"
