@@ -95,7 +95,7 @@ class Codex(Source):
         barras = dados.get("getBars") or {}
         tempos = barras.get("t") or []
         return [
-            Candle(ts_ms=int(tempos[i]) * 1000, close=_float((barras.get("c") or [])[i]), volume=_float((barras.get("volume") or [])[i]) or 0.0)
+            Candle(ts_ms=int(tempos[i]) * 1000, close=_float((barras.get("c") or [])[i]), volume=_float((barras.get("volume") or [])[i]))
             for i in range(len(tempos))
         ]
 

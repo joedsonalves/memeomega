@@ -18,6 +18,15 @@ class OutOfQuota(SourceError):
     """The local budget for this source is spent. No call was even attempted."""
 
 
+class Paced(SourceError):
+    """Calling now would spend the monthly allowance faster than the month passes.
+
+    Not an error and not exhaustion: the source is fine and the quota is fine,
+    this call is simply early. Raised WITHOUT sleeping so the hunt moves on to a
+    free source instead of standing still.
+    """
+
+
 class NotSupported(SourceError):
     """This source does not cover this chain, or this capability."""
 

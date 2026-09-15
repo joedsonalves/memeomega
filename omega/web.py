@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from . import config, paper, store
+from . import config, paper, settings, store
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -60,6 +60,23 @@ PAGE = """<!doctype html>
   .pill.BLOCKED { color: var(--down); border-color: var(--down); }
   .pill.SUSPECT, .pill.UNKNOWN { color: var(--warn); border-color: var(--warn); }
   .empty { color: var(--dim); padding: 8px 0; }
+  .cfg-group { margin-bottom: 16px; }
+  .cfg-group h3 { font-size: 10.5px; letter-spacing: 1.4px; text-transform: uppercase;
+                  color: var(--accent); margin: 0 0 8px; }
+  .cfg-row { display: grid; grid-template-columns: 1fr 130px; gap: 10px; align-items: center;
+             padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .cfg-row label { font-size: 12.5px; }
+  .cfg-row .help { display: block; color: var(--dim); font-size: 10.5px; margin-top: 2px; }
+  .cfg-row input[type=text] { font: inherit; text-align: right; padding: 5px 8px; border-radius: 5px;
+                              border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; }
+  .cfg-row input.dirty { border-color: var(--warn); }
+  .tok { margin-left: 6px; white-space: nowrap; }
+  .tok-btn { font: inherit; font-size: 10px; letter-spacing: .3px; cursor: pointer; text-decoration: none;
+             background: var(--bg); color: var(--dim); border: 1px solid var(--line);
+             border-radius: 4px; padding: 1px 6px; margin-left: 3px; display: inline-block; }
+  .tok-btn:hover { color: var(--accent); border-color: var(--accent); }
+  .tok-btn.copied { color: var(--up); border-color: var(--up); }
+  .cfg-row input[type=checkbox] { width: 17px; height: 17px; justify-self: end; accent-color: var(--accent); }
   footer { color: var(--dim); font-size: 11.5px; margin-top: 22px; }
 </style>
 </head>
@@ -95,6 +112,16 @@ PAGE = """<!doctype html>
   </div>
 
   <div class="card">
+    <h2>Settings <span class="dim" id="cfg-status"></span></h2>
+    <p class="dim" style="margin:0 0 10px;font-size:11.5px">
+      Saved here and read at the moment of use - a change takes effect on the next cycle, with no
+      restart. The .env holds only what cannot change while it runs: API keys and the database path.
+    </p>
+    <div id="settings"></div>
+    <button onclick="salvar()" id="cfg-save" style="margin-top:10px">Save settings</button>
+  </div>
+
+  <div class="card">
     <h2>API budget this month</h2>
     <div class="scroll" id="budget"></div>
   </div>
@@ -109,6 +136,42 @@ const usd = (v) => v === null || v === undefined ? '—'
   : '$' + Number(v).toFixed(2);
 const esc = (s) => String(s ?? '').replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
 const sign = (v) => v > 0 ? 'up' : v < 0 ? 'down' : 'dim';
+
+// Where to look at the token outside this dashboard. DexScreener carries the
+// chart AND the market cap on every chain hunted here, Robinhood included -
+// which is why it is the chart button rather than a per-chain patchwork.
+const DEXSCREENER = {robinhood: 'robinhood', solana: 'solana', bnb: 'bsc', base: 'base', ethereum: 'ethereum'};
+const EXPLORER = {
+  robinhood: a => `https://robinhoodchain.blockscout.com/token/${a}`,
+  solana: a => `https://solscan.io/token/${a}`,
+  bnb: a => `https://bscscan.com/token/${a}`,
+  base: a => `https://basescan.org/token/${a}`,
+  ethereum: a => `https://etherscan.io/token/${a}`,
+};
+
+function botoes(chain, address) {
+  const dex = DEXSCREENER[chain];
+  const explorer = EXPLORER[chain] ? EXPLORER[chain](address) : null;
+  return `<span class="tok">
+    <button class="tok-btn" title="copy contract address" onclick="copiar(this,'${esc(address)}')">⧉</button>
+    ${dex ? `<a class="tok-btn" target="_blank" rel="noopener" title="chart and market cap on DexScreener"
+             href="https://dexscreener.com/${dex}/${esc(address)}">chart</a>` : ''}
+    ${explorer ? `<a class="tok-btn" target="_blank" rel="noopener" title="contract on the explorer"
+             href="${explorer}">explorer</a>` : ''}
+  </span>`;
+}
+
+async function copiar(botao, texto) {
+  try { await navigator.clipboard.writeText(texto); } catch (e) {
+    const t = document.createElement('textarea');
+    t.value = texto; document.body.appendChild(t); t.select();
+    try { document.execCommand('copy'); } catch (e2) {}
+    t.remove();
+  }
+  const antes = botao.textContent;
+  botao.textContent = 'copied'; botao.classList.add('copied');
+  setTimeout(() => { botao.textContent = antes; botao.classList.remove('copied'); }, 1200);
+}
 
 function toggleTheme() {
   const atual = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
@@ -144,7 +207,7 @@ async function carregar() {
     ['token', 'chain', 'cost', 'entry', 'now', 'change', 'peak', 'opened'],
     d.positions,
     p => `<tr>
-      <td>${esc(p.symbol || p.address.slice(0, 10))}</td>
+      <td>${esc(p.symbol || p.address.slice(0, 10))}${botoes(p.chain, p.address)}</td>
       <td class="dim">${esc(p.chain)}</td>
       <td>${usd(p.cost_usd)}</td>
       <td class="dim">${p.entry_price_usd.toPrecision(4)}</td>
@@ -158,7 +221,7 @@ async function carregar() {
     ['token', 'side', 'usd', 'pnl', 'reason', 'when'],
     d.trades,
     t => `<tr>
-      <td>${esc(t.symbol || t.address.slice(0, 10))}</td>
+      <td>${esc(t.symbol || t.address.slice(0, 10))}${botoes(t.chain, t.address)}</td>
       <td class="${t.side === 'buy' ? 'dim' : ''}">${t.side}</td>
       <td>${usd(t.usd)}</td>
       <td class="${sign(t.pnl_usd)}">${t.pnl_usd === null ? '—' : usd(t.pnl_usd)}</td>
@@ -170,7 +233,7 @@ async function carregar() {
     ['token', 'chain', 'vol 5m', 'traded', 'silent', 'peak 5m', 'safety', 'age at read'],
     d.loudest,
     l => `<tr>
-      <td>${esc(l.symbol || l.address.slice(0, 10))}</td>
+      <td>${esc(l.symbol || l.address.slice(0, 10))}${botoes(l.chain, l.address)}</td>
       <td class="dim">${esc(l.chain)}</td>
       <td class="${l.volume_5m >= 2000 ? 'up' : ''}">${usd(l.volume_5m)}</td>
       <td class="dim">${l.minutes_traded}/5</td>
@@ -192,8 +255,60 @@ async function carregar() {
     + `${(d.rules.giveback * 100).toFixed(0)}% of the excess · stake ${usd(d.rules.stake)}`;
 }
 
+let cfgDefs = [], cfgDirty = false;
+
+async function carregarConfig(forcar) {
+  if (cfgDirty && !forcar) return;
+  cfgDefs = await (await fetch('/api/settings')).json();
+  cfgDirty = false;
+  $('cfg-status').textContent = '';
+  const grupos = [];
+  for (const d of cfgDefs) {
+    let g = grupos.find(x => x.nome === d.group);
+    if (!g) { g = {nome: d.group, campos: []}; grupos.push(g); }
+    g.campos.push(d);
+  }
+  $('settings').innerHTML = grupos.map(g => `
+    <div class="cfg-group">
+      <h3>${esc(g.nome)}</h3>
+      ${g.campos.map(c => `
+        <div class="cfg-row">
+          <label for="cfg-${c.key}">${esc(c.label)}<span class="help">${esc(c.help)}</span></label>
+          ${c.kind === 'bool'
+            ? `<input type="checkbox" id="cfg-${c.key}" ${c.value ? 'checked' : ''} onchange="sujar(this)">`
+            : `<input type="text" id="cfg-${c.key}" value="${esc(c.value)}" oninput="sujar(this)">`}
+        </div>`).join('')}
+    </div>`).join('');
+}
+
+function sujar(el) {
+  cfgDirty = true;
+  el.classList.add('dirty');
+  $('cfg-status').textContent = 'unsaved';
+}
+
+async function salvar() {
+  const corpo = {};
+  for (const d of cfgDefs) {
+    const el = $('cfg-' + d.key);
+    if (!el) continue;
+    corpo[d.key] = d.kind === 'bool' ? (el.checked ? 'true' : 'false') : el.value;
+  }
+  $('cfg-save').disabled = true;
+  const r = await fetch('/api/settings', {method: 'POST', headers: {'content-type': 'application/json'},
+                                          body: JSON.stringify(corpo)});
+  const d = await r.json();
+  $('cfg-save').disabled = false;
+  $('cfg-status').textContent = d.error ? ('error: ' + d.error) : ('saved ' + new Date().toLocaleTimeString());
+  cfgDirty = false;
+  document.querySelectorAll('.cfg-row input').forEach(e => e.classList.remove('dirty'));
+  carregar();
+}
+
 carregar();
+carregarConfig();
 setInterval(carregar, 15000);
+setInterval(() => carregarConfig(false), 60000);
 </script>
 </body>
 </html>
@@ -226,7 +341,7 @@ def _state() -> dict:
         })
 
     trades = [{
-        "symbol": t["symbol"], "address": t["address"], "side": t["side"], "usd": t["usd"],
+        "symbol": t["symbol"], "address": t["address"], "chain": t["chain"], "side": t["side"], "usd": t["usd"],
         "pnl_usd": t["pnl_usd"], "reason": t["reason"], "at": _quando(t["at_ms"]),
     } for t in con.execute("SELECT * FROM paper_trades ORDER BY at_ms DESC LIMIT 40")]
 
@@ -259,16 +374,20 @@ def _state() -> dict:
         "measured": con.execute("SELECT COUNT(DISTINCT address) FROM vitals WHERE no_data=0").fetchone()[0],
         "outcomes": con.execute("SELECT COUNT(*) FROM outcomes").fetchone()[0],
     }
-    con.close()
-    return {
+    con2 = con
+    resultado = {
         "wallet": carteira, "positions": posicoes, "positions_value_usd": valor_aberto,
         "trades": trades, "loudest": loudest, "skips": skips, "budget": budget, "counts": contagens,
         "rules": {
-            "min_volume_5m": config.PAPER_MIN_VOLUME_5M, "max_silent": config.PAPER_MAX_SILENT_MINUTES,
-            "target": config.PAPER_TARGET_PCT, "giveback": config.PAPER_GIVEBACK_PCT,
-            "stake": config.PAPER_STAKE_USD,
+            "min_volume_5m": settings.get(con2, "paper_min_volume_5m"),
+            "max_silent": settings.get(con2, "paper_max_silent_minutes"),
+            "target": settings.get(con2, "paper_target_pct"),
+            "giveback": settings.get(con2, "paper_giveback_pct"),
+            "stake": settings.get(con2, "paper_stake_usd"),
         },
     }
+    con.close()
+    return resultado
 
 
 def _quando(ms: int | None) -> str:
@@ -280,8 +399,37 @@ def _quando(ms: int | None) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802
+        if not self.path.startswith("/api/settings"):
+            self.send_error(404)
+            return
+        tamanho = int(self.headers.get("content-length") or 0)
+        try:
+            valores = json.loads(self.rfile.read(tamanho).decode("utf-8"))
+            con = store.connect()
+            gravados = {}
+            for chave, valor in valores.items():
+                if chave in settings.BY_KEY:
+                    gravados[chave] = settings.set(con, chave, valor)
+            con.close()
+            corpo = json.dumps({"saved": len(gravados)}).encode("utf-8")
+            self.send_response(200)
+        except Exception as erro:
+            corpo = json.dumps({"error": str(erro)}).encode("utf-8")
+            self.send_response(400)
+        self.send_header("content-type", "application/json; charset=utf-8")
+        self.send_header("content-length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
     def do_GET(self):  # noqa: N802
-        if self.path.startswith("/api/state"):
+        if self.path.startswith("/api/settings"):
+            con = store.connect()
+            corpo = json.dumps(settings.for_form(con)).encode("utf-8")
+            con.close()
+            self.send_response(200)
+            self.send_header("content-type", "application/json; charset=utf-8")
+        elif self.path.startswith("/api/state"):
             corpo = json.dumps(_state()).encode("utf-8")
             self.send_response(200)
             self.send_header("content-type", "application/json; charset=utf-8")

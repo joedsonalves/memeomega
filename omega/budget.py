@@ -13,14 +13,31 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .errors import OutOfQuota
+from .errors import OutOfQuota, Paced
+
+
+SECONDS_IN_A_MONTH = 30 * 24 * 3600
 
 
 @dataclass
 class Budget:
+    """Spending control with two different clocks.
+
+    A monthly allowance is not a limit to be raced to, it is a RATE. Ten
+    thousand requests a month is one request every 4.3 minutes, and a loop that
+    ignores that spends the month in a day and then measures nothing for
+    twenty-nine more. So a metered source is paced: a call that would run ahead
+    of the month is refused with `Paced`, immediately and without sleeping, and
+    the hunt uses a free source instead.
+
+    Free sources have no month to pace against, only a per-minute ceiling, and
+    there the wait is short enough to simply take.
+    """
+
     name: str
     monthly_credits: int | None = None
     requests_per_minute: int | None = None
+    paced: bool = True
     _spent: dict = field(default_factory=dict)
     _last_call: float = 0.0
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -38,11 +55,31 @@ class Budget:
             return None
         return max(0, self.monthly_credits - self.spent)
 
+    @property
+    def seconds_between_calls(self) -> float:
+        """The pace the monthly allowance implies. Zero when there is no month."""
+        if not self.monthly_credits or not self.paced:
+            return 0.0
+        return SECONDS_IN_A_MONTH / self.monthly_credits
+
+    def next_call_in(self) -> float:
+        """Seconds until this source may be asked again. Zero means now."""
+        if not self.seconds_between_calls:
+            return 0.0
+        return max(0.0, self.seconds_between_calls - (time.monotonic() - self._last_call))
+
     def spend(self, credits: int = 1) -> None:
-        """Wait out the rate limit, then charge. Raises OutOfQuota BEFORE calling."""
+        """Charge before calling. Refuses early instead of sleeping on a metered source."""
         with self._lock:
             if self.monthly_credits is not None and self.spent + credits > self.monthly_credits:
                 raise OutOfQuota(f"{self.name}: monthly budget of {self.monthly_credits} credits is spent")
+            if self.seconds_between_calls:
+                falta = self.seconds_between_calls - (time.monotonic() - self._last_call)
+                if falta > 0:
+                    raise Paced(
+                        f"{self.name}: next call in {falta / 60:.1f} min "
+                        f"(pace: 1 every {self.seconds_between_calls / 60:.1f} min)"
+                    )
             if self.requests_per_minute:
                 minimo = 60.0 / self.requests_per_minute
                 espera = minimo - (time.monotonic() - self._last_call)
@@ -65,4 +102,6 @@ class Budget:
             "monthly_credits": self.monthly_credits,
             "left": self.left,
             "requests_per_minute": self.requests_per_minute,
+            "seconds_between_calls": round(self.seconds_between_calls, 1),
+            "next_call_in": round(self.next_call_in(), 1),
         }

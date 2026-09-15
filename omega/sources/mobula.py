@@ -87,7 +87,7 @@ class Mobula(Source):
         )
         itens = (dados or {}).get("data") or []
         return [
-            Candle(ts_ms=int(c.get("t", c.get("time"))), close=c.get("c", c.get("close")), volume=c.get("v", c.get("volume")) or 0.0)
+            Candle(ts_ms=int(c.get("t", c.get("time"))), close=c.get("c", c.get("close")), volume=c.get("v", c.get("volume")))
             for c in itens
             if c.get("t", c.get("time")) is not None
         ]

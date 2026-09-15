@@ -30,17 +30,23 @@ WINDOWS = (1, 3, 5, 15)
 
 @dataclass
 class Candle:
-    """One minute bucket. `ts_ms` is the START of the bucket, not the trade time."""
+    """One minute bucket. `ts_ms` is the START of the bucket, not the trade time.
+
+    `volume` is None when the provider did not report one - which is NOT the
+    same as zero. Birdeye omits `vUsd` on some pairs, and treating that as no
+    volume produced launches showing "$0 traded" next to a 2.6x price move.
+    """
 
     ts_ms: int
     close: float | None
-    volume: float
+    volume: float | None = None
 
 
 @dataclass
 class Window:
     minutes: int
     volume_usd: float
+    volume_known: bool
     minutes_traded: int
     silent_minutes: int
     peak_multiple: float | None
@@ -76,6 +82,7 @@ class Vitals:
             "windows": {
                 str(w.minutes): {
                     "volume_usd": w.volume_usd,
+                    "volume_known": w.volume_known,
                     "minutes_traded": w.minutes_traded,
                     "silent_minutes": w.silent_minutes,
                     "peak_multiple": w.peak_multiple,
@@ -130,16 +137,22 @@ def measure(
     for minutes in windows:
         limit = anchor + minutes * 60_000
         inside = [c for c in ordered if anchor <= c.ts_ms < limit]
+        # A BAR THAT EXISTS IS A MINUTE THAT TRADED. The series is sparse
+        # precisely because a silent minute produces no bar at all, so presence
+        # is the evidence - and it survives a provider that forgets to report
+        # volume. An explicit zero still counts as silence.
         traded = {
-            (c.ts_ms - anchor) // 60_000 for c in inside if (c.volume or 0) > 0
+            (c.ts_ms - anchor) // 60_000 for c in inside if c.volume is None or c.volume > 0
         }
         traded = {i for i in traded if 0 <= i < minutes}
         closes = [c.close for c in inside if c.close]
+        volumes = [c.volume for c in inside if c.volume is not None]
         # silence is only counted over minutes that have already happened
         vividos = min(minutes, decorridos)
         vitals.windows[minutes] = Window(
             minutes=minutes,
-            volume_usd=sum((c.volume or 0.0) for c in inside),
+            volume_usd=sum(volumes),
+            volume_known=bool(volumes) or not inside,
             minutes_traded=len(traded),
             silent_minutes=max(0, vividos - len(traded)),
             peak_multiple=(max(closes) / base) if (closes and base) else None,
@@ -160,5 +173,9 @@ def looks_alive(vitals: Vitals, min_volume_usd: float, max_silent_minutes: int, 
     w = vitals.window(window)
     if w is None or not w.complete:
         # an unfinished window is not evidence either way
+        return False
+    if not w.volume_known:
+        # the provider did not report volume: that is not a quiet launch, it is
+        # an unread one, and it must not pass on silence
         return False
     return w.volume_usd >= min_volume_usd and w.silent_minutes <= max_silent_minutes

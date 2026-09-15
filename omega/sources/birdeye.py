@@ -64,9 +64,8 @@ class Birdeye(Source):
             self._headers(chain),
         )
         itens = ((dados or {}).get("data") or {}).get("items") or []
-        # vUsd is the volume already converted; v is in base token units
         return [
-            Candle(ts_ms=int(c["unixTime"]) * 1000, close=c.get("c"), volume=c.get("vUsd") or 0.0)
+            Candle(ts_ms=int(c["unixTime"]) * 1000, close=c.get("c"), volume=_volume_usd(c))
             for c in itens
             if c.get("unixTime")
         ]
@@ -91,6 +90,21 @@ class Birdeye(Source):
             "buyers_5m": t.get("uniqueWallet5m"),
             "txns_5m": t.get("trade5m"),
         }
+
+
+def _volume_usd(candle: dict):
+    """USD volume, or None when it genuinely cannot be worked out.
+
+    `vUsd` is the converted figure and it is missing on some pairs. `v` is in
+    base-token units, which multiplied by the close is a fair approximation.
+    Returning 0.0 when neither exists would report "$0 traded" on a bar that
+    only exists because somebody traded.
+    """
+    if candle.get("vUsd") is not None:
+        return float(candle["vUsd"])
+    if candle.get("v") is not None and candle.get("c"):
+        return float(candle["v"]) * float(candle["c"])
+    return None
 
 
 def _ms(texto):

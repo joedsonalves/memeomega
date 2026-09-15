@@ -136,12 +136,13 @@ def sell_pressure(snapshot: dict) -> Check:
     return Check("sell pressure", UNKNOWN, f"only {compras} buys so far, too early to tell")
 
 
-def liquidity_floor(snapshot: dict) -> Check:
+def liquidity_floor(snapshot: dict, floor: float | None = None) -> Check:
+    minimo = MIN_LIQUIDITY_USD if floor is None else floor
     liquidez = snapshot.get("liquidity_usd")
     if liquidez is None:
         return Check("liquidity", UNKNOWN, "no liquidity reported")
-    if liquidez < MIN_LIQUIDITY_USD:
-        return Check("liquidity", BLOCKED, f"${liquidez:,.0f} is below the ${MIN_LIQUIDITY_USD:,.0f} floor")
+    if liquidez < minimo:
+        return Check("liquidity", BLOCKED, f"${liquidez:,.0f} is below the ${minimo:,.0f} floor")
     return Check("liquidity", CLEAN, f"${liquidez:,.0f}")
 
 
@@ -163,12 +164,14 @@ def concentration(snapshot: dict) -> Check:
     return Check("concentration", CLEAN, ", ".join(partes))
 
 
-def assess(chain: str, address: str, snapshot: dict | None = None, skip_network: bool = False) -> Safety:
+def assess(chain: str, address: str, snapshot: dict | None = None, skip_network: bool = False,
+           min_liquidity_usd: float | None = None) -> Safety:
     """Run every check, cheapest first, stopping at the first BLOCKED."""
     snapshot = snapshot or {}
     resultado = Safety()
 
-    for verificacao in (liquidity_floor(snapshot), sell_pressure(snapshot), concentration(snapshot)):
+    for verificacao in (liquidity_floor(snapshot, min_liquidity_usd), sell_pressure(snapshot),
+                        concentration(snapshot)):
         resultado.add(verificacao.name, verificacao.verdict, verificacao.detail)
         if verificacao.verdict == BLOCKED:
             return resultado

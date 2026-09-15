@@ -17,7 +17,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 
-from . import config, hunt, outcome, paper, safety, store
+from . import config, hunt, outcome, paper, safety, settings, store
 from .registry import build_sources
 
 # Only tokens younger than this get a portrait - after it, the window the
@@ -39,9 +39,11 @@ def log(mensagem: str) -> None:
 
 def cycle(sources, con) -> dict:
     resumo = {"discovered": 0, "measured": 0, "no_data": 0, "matured": 0}
+    chains = settings.chains(con)
+    piso_descoberta = settings.get(con, "discovery_min_volume_5m")
 
-    for chain in config.CHAINS:
-        achados = hunt.discover(sources, chain, limit=25, min_volume_5m=DISCOVERY_MIN_VOLUME_5M, log=log)
+    for chain in chains:
+        achados = hunt.discover(sources, chain, limit=25, min_volume_5m=piso_descoberta, log=log)
         for item in achados.values():
             lancamento = item["launch"]
             store.record_launch(con, lancamento, item["seen_by"], pool=lancamento.raw.get("pool"))
@@ -49,9 +51,18 @@ def cycle(sources, con) -> dict:
         if achados:
             log(f"{chain}: {len(achados)} launches seen")
 
-    # the perishable half
-    for linha in store.pending_measurement(con, PORTRAIT_MAX_AGE_MINUTES, limit=12,
-                                           min_age_minutes=PORTRAIT_MIN_AGE_MINUTES):
+    # The perishable half, shared fairly between chains: Robinhood produces a
+    # launch every few seconds and Base one every few minutes, so a global
+    # "youngest first" queue silently gave Robinhood every slot.
+    por_ciclo = max(1, settings.get(con, "measure_per_cycle"))
+    por_rede = max(1, por_ciclo // max(1, len(chains)))
+    fila = store.pending_by_chain(
+        con, chains,
+        max_age_minutes=settings.get(con, "portrait_max_age_minutes"),
+        min_age_minutes=settings.get(con, "portrait_min_age_minutes"),
+        per_chain=por_rede,
+    )
+    for linha in fila:
         idade = hunt.age_minutes(linha["born_at_ms"])
         vitais = hunt.measure_launch(
             sources, linha["chain"], linha["address"], linha["born_at_ms"],
@@ -70,7 +81,8 @@ def cycle(sources, con) -> dict:
         instantaneo = hunt.cross_check(sources, linha["chain"], linha["address"], log=log)
         if instantaneo:
             store.record_snapshot(con, linha["chain"], linha["address"], instantaneo)
-        avaliacao = safety.assess(linha["chain"], linha["address"], instantaneo)
+        avaliacao = safety.assess(linha["chain"], linha["address"], instantaneo,
+                                  min_liquidity_usd=settings.get(con, "safety_min_liquidity_usd"))
         store.record_safety(con, linha["chain"], linha["address"], avaliacao)
         resumo.setdefault("safety", {})
         resumo["safety"][avaliacao.verdict] = resumo["safety"].get(avaliacao.verdict, 0) + 1
@@ -118,7 +130,7 @@ def check_paper_exits(sources, con) -> int:
     re-price a one-dollar fictitious position would be paying real quota for
     imaginary money.
     """
-    if not config.PAPER_TRADING:
+    if not settings.get(con, "paper_trading"):
         return 0
     paper.ensure_schema(con)
     fechadas = 0
@@ -131,7 +143,7 @@ def check_paper_exits(sources, con) -> int:
         if pico > (posicao["peak_price_usd"] or 0):
             con.execute("UPDATE paper_positions SET peak_price_usd = ? WHERE id = ?", (pico, posicao["id"]))
             con.commit()
-        motivo = paper.exit_reason(posicao, preco, pico)
+        motivo = paper.exit_reason(con, posicao, preco, pico)
         if not motivo:
             continue
         resultado = paper.close(con, posicao, preco, motivo)
@@ -143,7 +155,7 @@ def check_paper_exits(sources, con) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--loop", action="store_true", help="keep running")
-    parser.add_argument("--seconds", type=int, default=config.CYCLE_SECONDS)
+    parser.add_argument("--seconds", type=int, default=0, help="override the configured cycle")
     args = parser.parse_args()
 
     sources = build_sources()
@@ -164,7 +176,9 @@ def main() -> None:
             traceback.print_exc()
         if not args.loop:
             return
-        time.sleep(args.seconds)
+        # read at the moment of use: changing it in the dashboard takes effect
+        # on the next cycle, without a restart
+        time.sleep(args.seconds or settings.get(con, "cycle_seconds"))
 
 
 if __name__ == "__main__":

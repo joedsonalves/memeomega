@@ -1,0 +1,166 @@
+"""Settings that can be changed while it runs, instead of by editing files.
+
+The `.env` holds what cannot change at runtime - API keys, the database path.
+Everything that governs the hunt lives here: one definition per setting, and
+from that single definition comes the typed read, the dashboard form and the
+help text. Adding a knob is adding a line.
+
+Two rules that matter more than they look:
+
+* **Read at the moment of use**, never cached in a module variable. The value
+  is expected to change mid-cycle, from the dashboard, and take effect on the
+  next one.
+* **The `.env` is the default, not the authority.** A setting saved here wins;
+  a setting never touched falls back to the environment, which falls back to
+  the value written in the definition below.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from . import config
+
+
+@dataclass(frozen=True)
+class Setting:
+    key: str
+    kind: str  # "bool" | "int" | "float" | "usd" | "pct" | "text"
+    default: Any
+    label: str
+    help: str
+    group: str
+
+
+# pct is stored as a fraction: the form shows 50, the code receives 0.5.
+DEFINITIONS: list[Setting] = [
+    # --- what gets hunted ---
+    Setting("chains", "text", ",".join(config.CHAINS), "Chains to hunt",
+            "Comma-separated. Only Codex, Mobula, Birdeye and DexScreener reach Robinhood Chain; "
+            "GeckoTerminal does not. Removing a chain stops discovery there immediately.", "Hunt"),
+    Setting("cycle_seconds", "int", config.CYCLE_SECONDS, "Seconds between cycles",
+            "How often the loop runs. It does not control API spending on its own - a metered "
+            "source refuses early when a call would run ahead of its monthly pace.", "Hunt"),
+    Setting("discovery_min_volume_5m", "usd", 50.0, "Discovery floor (5-min volume)",
+            "Codex filters by this SERVER-SIDE, which is what makes one request replace dozens. "
+            "Zero would return every launch and spend the quota describing the graveyard.", "Hunt"),
+    Setting("portrait_min_age_minutes", "float", 6.0, "Measure from this age (min)",
+            "The five-minute window has to have elapsed before it can be judged. Measuring at "
+            "thirty seconds old reported four silent minutes out of five for every launch, because "
+            "four of them had not happened yet.", "Hunt"),
+    Setting("portrait_max_age_minutes", "float", 20.0, "Stop measuring after (min)",
+            "Past this the window this project cares about has closed. Of the launches that "
+            "eventually gained 50% or more, the median peak was at minute 20.", "Hunt"),
+    Setting("measure_per_cycle", "int", 12, "Launches measured per cycle",
+            "Upper bound per cycle, shared fairly between chains so the busiest one does not take "
+            "every slot.", "Hunt"),
+
+    # --- paper trading ---
+    Setting("paper_trading", "bool", config.PAPER_TRADING, "Paper trading",
+            "Fictitious money. No wallet is touched, no key is used, nothing is signed.", "Paper trading"),
+    Setting("paper_stake_usd", "usd", config.PAPER_STAKE_USD, "Stake per launch (US$)",
+            "Fixed dollars, not a percentage: this is a lottery ticket, many small equal bets. "
+            "Watch the friction - at $1, gas both legs plus DEX fee is about 11% to win back.", "Paper trading"),
+    Setting("paper_max_positions", "int", config.PAPER_MAX_POSITIONS, "Maximum open positions",
+            "Risk stop. 0 removes the limit.", "Paper trading"),
+    Setting("paper_min_volume_5m", "usd", config.PAPER_MIN_VOLUME_5M, "Entry: 5-minute volume floor",
+            "The number this whole project exists to find. FLYBRAIN traded $36,796 in its first "
+            "five minutes; a dead launch traded $3. Anything between separates that sample, which "
+            "is another way of saying the sample does not choose one yet.", "Paper trading"),
+    Setting("paper_max_silent_minutes", "int", config.PAPER_MAX_SILENT_MINUTES, "Entry: silent minutes allowed",
+            "Of the first five minutes, how many may have no trade at all. FLYBRAIN had none.", "Paper trading"),
+
+    # --- exit ---
+    Setting("paper_target_pct", "pct", config.PAPER_TARGET_PCT, "Hold until (%)",
+            "Nothing closes the position below this - no trailing, no take-profit. 3000 = +3000%.", "Exit"),
+    Setting("paper_giveback_pct", "pct", config.PAPER_GIVEBACK_PCT, "Give back above target (%)",
+            "Past the target, close when the gain has given back this share of everything above it. "
+            "With 3000 and 50: a peak of +5000% closes at +4000%, a peak of +10000% at +6500%.", "Exit"),
+    Setting("paper_stop_loss_pct", "pct", config.PAPER_STOP_LOSS_PCT, "Stop-loss (%)",
+            "0 is off, which is the rule as stated. Know what that means: since the target is "
+            "almost never reached, a position with no stop and no time-stop has no exit at all.", "Exit"),
+    Setting("paper_time_stop_hours", "float", config.PAPER_TIME_STOP_HOURS, "Time-stop (hours)",
+            "0 is off. The median Pons V2 launch trades for 1.4 hours and then stops existing.", "Exit"),
+
+    # --- safety ---
+    Setting("safety_min_liquidity_usd", "usd", 500.0, "Minimum liquidity (US$)",
+            "Below this the pool is too thin to exit. Blocks the entry outright.", "Safety"),
+    Setting("safety_block_on_suspect", "bool", False, "Refuse SUSPECT as well",
+            "Off while the money is fictitious: honeypot.is does not cover Robinhood Chain, so "
+            "nothing there could ever be studied. TURN THIS ON before any real money.", "Safety"),
+]
+
+BY_KEY = {d.key: d for d in DEFINITIONS}
+
+
+def ensure_schema(con) -> None:
+    con.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    con.commit()
+
+
+def _convert(definition: Setting, raw: str) -> Any:
+    if definition.kind == "bool":
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    if definition.kind == "int":
+        return int(float(raw))
+    if definition.kind in ("float", "usd"):
+        return float(raw)
+    if definition.kind == "pct":
+        return float(raw) / 100.0
+    return str(raw).strip()
+
+
+def _serialise(definition: Setting, value: Any) -> str:
+    if definition.kind == "bool":
+        return "true" if value else "false"
+    if definition.kind == "pct":
+        return str(float(value) * 100.0)
+    return str(value)
+
+
+def get(con, key: str) -> Any:
+    """The effective value. Read this at the moment of use, never cache it."""
+    definition = BY_KEY[key]
+    ensure_schema(con)
+    row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return definition.default
+    try:
+        return _convert(definition, row["value"])
+    except (TypeError, ValueError):
+        return definition.default
+
+
+def set(con, key: str, value: Any) -> Any:
+    """`value` arrives as typed in the form (a pct as 50, not 0.5)."""
+    definition = BY_KEY[key]
+    converted = _convert(definition, str(value).strip().replace(",", "."))
+    ensure_schema(con)
+    con.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, _serialise(definition, converted)),
+    )
+    con.commit()
+    return converted
+
+
+def chains(con) -> tuple[str, ...]:
+    bruto = get(con, "chains")
+    return tuple(c.strip().lower() for c in str(bruto).split(",") if c.strip())
+
+
+def for_form(con) -> list[dict]:
+    """Definitions plus current values, the way the dashboard renders them."""
+    saida = []
+    for d in DEFINITIONS:
+        valor = get(con, d.key)
+        if d.kind == "pct":
+            valor = round(valor * 100.0, 6)
+        saida.append({
+            "key": d.key, "kind": d.kind, "label": d.label, "help": d.help,
+            "group": d.group, "value": valor,
+            "default": (d.default * 100.0 if d.kind == "pct" else d.default),
+        })
+    return saida
