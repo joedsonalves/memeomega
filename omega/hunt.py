@@ -1,0 +1,127 @@
+"""The hunt: combine every source into one view of a newborn launch.
+
+The question this project exists to answer is narrow - can a FLYBRAIN be
+recognised while it is still minutes old? - and the answer has to come from
+several providers at once, because no single one covers every chain, every
+capability and every minute.
+
+Three rules shape everything here:
+
+* **Agreement is data.** When four sources all report the same token seconds
+  after birth, that is itself information; `seen_by` is stored for exactly that.
+* **A failure is recorded as a failure.** A rate-limited provider produces a
+  vitals row with `no_data` set, never a row full of zeros.
+* **The perishable thing goes first.** The first-minutes portrait cannot be
+  taken later; discovering one more launch always can.
+"""
+
+from __future__ import annotations
+
+import time
+
+from .errors import NotSupported, SourceError
+from .vitals import Vitals, measure
+
+MAX_DISCOVERY_AGE_MINUTES = 30.0
+
+
+def discover(sources, chain: str, limit: int = 25, min_volume_5m: float = 0.0, log=print) -> dict:
+    """Merge every source's view of what was just born on one chain."""
+    achados: dict = {}
+    for fonte in sources:
+        if not fonte.discovers or not fonte.covers(chain):
+            continue
+        try:
+            if fonte.name == "codex" and min_volume_5m:
+                lote = fonte.discover(chain, limit=limit, min_volume_5m=min_volume_5m)
+            else:
+                lote = fonte.discover(chain, limit=limit)
+        except SourceError as erro:
+            log(f"  [{fonte.name}] discovery unavailable: {erro}")
+            continue
+        except Exception as erro:  # a broken provider must not stop the hunt
+            log(f"  [{fonte.name}] discovery failed: {type(erro).__name__}: {erro}")
+            continue
+        for lancamento in lote:
+            atual = achados.get(lancamento.key)
+            if atual is None:
+                achados[lancamento.key] = {"launch": lancamento, "seen_by": [fonte.name]}
+            else:
+                atual["seen_by"].append(fonte.name)
+                # keep the earliest birth we were told about, and any field the
+                # first source left empty
+                antigo = atual["launch"]
+                if lancamento.born_at_ms and (not antigo.born_at_ms or lancamento.born_at_ms < antigo.born_at_ms):
+                    antigo.born_at_ms = lancamento.born_at_ms
+                for campo in ("symbol", "name", "liquidity_usd", "volume_5m_usd", "buyers_5m", "txns_5m"):
+                    if getattr(antigo, campo) in (None, 0) and getattr(lancamento, campo) is not None:
+                        setattr(antigo, campo, getattr(lancamento, campo))
+                if lancamento.raw.get("pool") and not antigo.raw.get("pool"):
+                    antigo.raw["pool"] = lancamento.raw["pool"]
+    return achados
+
+
+def measure_launch(sources, chain: str, address: str, born_at_ms: int, minutes: int = 15,
+                   pool: str | None = None, log=print) -> Vitals:
+    """First source that can serve candles wins; failures are reported, not hidden."""
+    de, ate = born_at_ms, born_at_ms + minutes * 60_000
+    motivos = []
+    for fonte in sources:
+        if not fonte.serves_candles or not fonte.covers(chain):
+            continue
+        alvo = address
+        if fonte.name == "geckoterminal":
+            if not pool:
+                continue  # its candles are per pool, and we do not know it
+            alvo = pool
+        try:
+            velas = fonte.candles_1m(chain, alvo, de, ate)
+        except (SourceError, NotSupported) as erro:
+            motivos.append(f"{fonte.name}: {erro}")
+            continue
+        except Exception as erro:
+            motivos.append(f"{fonte.name}: {type(erro).__name__}")
+            continue
+        if velas:
+            return measure(velas, born_at_ms, source=fonte.name)
+        motivos.append(f"{fonte.name}: no bars")
+    v = Vitals(no_data=True, reason="; ".join(motivos) or "no source could serve candles")
+    return v
+
+
+def cross_check(sources, chain: str, address: str, log=print) -> dict:
+    """Everything the free sources know, merged - not just the first to answer.
+
+    Stopping at the first answer threw away the one field that matters most for
+    safety: DexScreener is the only source that reports buys AND sells in the
+    last five minutes, and it was being skipped whenever Birdeye replied first.
+    Each field keeps the first non-empty value, and `sources` records who
+    contributed, so a disagreement is visible instead of averaged away.
+    """
+    juntado: dict = {"sources": []}
+    for fonte in sources:
+        if not fonte.serves_snapshot or not fonte.covers(chain):
+            continue
+        if fonte.budget.monthly_credits is not None:
+            continue  # keep the paid ones for what only they can do
+        try:
+            dados = fonte.snapshot(chain, address)
+        except SourceError:
+            continue
+        except Exception:
+            continue
+        if not dados:
+            continue
+        juntado["sources"].append(fonte.name)
+        for chave, valor in dados.items():
+            if chave == "source":
+                continue
+            if juntado.get(chave) in (None, 0, "") and valor not in (None, ""):
+                juntado[chave] = valor
+    return juntado if juntado["sources"] else {}
+
+
+def age_minutes(born_at_ms: int | None) -> float | None:
+    if not born_at_ms:
+        return None
+    return (time.time() * 1000 - born_at_ms) / 60_000
