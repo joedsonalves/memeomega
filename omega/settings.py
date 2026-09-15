@@ -101,6 +101,10 @@ DEFINITIONS: list[Setting] = [
 
 BY_KEY = {d.key: d for d in DEFINITIONS}
 
+# Every chain any source in this project can reach. A configured name outside
+# this set is discarded rather than hunted for.
+KNOWN_CHAINS = ("robinhood", "solana", "bnb", "base", "polygon", "ethereum", "arbitrum")
+
 
 def ensure_schema(con) -> None:
     con.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -166,8 +170,18 @@ def set(con, key: str, value: Any) -> Any:
 
 
 def chains(con) -> tuple[str, ...]:
+    """The chains to hunt, with anything unrecognisable thrown away.
+
+    A stored value naming no known chain is not a configuration, it is
+    corruption - and it already happened: a comma-to-dot swap turned the list
+    into a single chain called "robinhood.solana.bnb.base", discovery quietly
+    found nothing for hours, and no error was raised anywhere. Falling back to
+    the default is not politeness, it is refusing to run silently on garbage.
+    """
     bruto = get(con, "chains")
-    return tuple(c.strip().lower() for c in str(bruto).split(",") if c.strip())
+    pedidas = tuple(c.strip().lower() for c in str(bruto).split(",") if c.strip())
+    validas = tuple(c for c in pedidas if c in KNOWN_CHAINS)
+    return validas or config.CHAINS
 
 
 def for_form(con) -> list[dict]:
