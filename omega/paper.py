@@ -302,6 +302,30 @@ def believable_price(snapshot: dict, last_known: float | None) -> tuple[float | 
     )
 
 
+def rug_reason(con, position, price: float, snapshot: dict | None) -> str | None:
+    """Has the pool been pulled? A different question from "has it gone down".
+
+    Holding a rugged token is not holding a position, it is holding nothing, and
+    the hold-to-target rule cannot help because the target will never arrive.
+    Measured on day one: two copies of the same meme went from $25,835 of
+    liquidity to zero within fifteen minutes of purchase, both confirmed by two
+    independent sources, and both positions simply sat there.
+    """
+    if not settings.get(con, "paper_rug_exit"):
+        return None
+    snapshot = snapshot or {}
+    piso = settings.get(con, "paper_rug_liquidity_usd")
+
+    liquidez = snapshot.get("liquidity_usd")
+    if liquidez is not None and liquidez < piso:
+        return f"the pool is gone (liquidity ${liquidez:,.0f})"
+
+    entrada = position["entry_price_usd"]
+    if entrada and price < entrada * 0.01 and not snapshot.get("buys_5m"):
+        return f"price at {price / entrada:.4%} of entry with nobody buying"
+    return None
+
+
 def exit_reason(con, position, price: float, peak: float) -> str | None:
     """Hold until the target, then give back half of the excess. Nothing else.
 

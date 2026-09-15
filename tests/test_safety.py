@@ -140,3 +140,31 @@ def test_four_contracts_sharing_a_name_are_still_four_bets_on_one_story():
         "SELECT COUNT(*) FROM paper_positions WHERE symbol='FRUITFLY' AND closed_at_ms IS NULL"
     ).fetchone()[0]
     assert contados >= cfg.get(con, "paper_max_per_symbol"), "the second copy must be refused"
+
+
+def test_a_pulled_pool_is_not_a_price_move():
+    """Two copies of the same meme went from $25,835 of liquidity to zero.
+
+    Both confirmed by two independent sources, fifteen minutes after purchase,
+    and the hold-to-+3000% rule did nothing at all - correctly, by its own
+    logic, since the target was never going to arrive. Holding a rugged token
+    is not holding a position.
+    """
+    import sqlite3
+
+    from omega import paper, settings as cfg
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    cfg.ensure_schema(con)
+    posicao = {"entry_price_usd": 0.000170276230, "opened_at_ms": 0}
+
+    gone = paper.rug_reason(con, posicao, 1.788e-09, {"liquidity_usd": 0.0, "buys_5m": 0})
+    assert gone and "pool is gone" in gone
+
+    silent_collapse = paper.rug_reason(con, posicao, 1.788e-09, {"buys_5m": 0})
+    assert silent_collapse and "nobody buying" in silent_collapse
+
+    # an ordinary drawdown with a live pool is NOT a rug - that is the
+    # hold-to-target rule's business, not this one's
+    assert paper.rug_reason(con, posicao, 0.00012, {"liquidity_usd": 9000.0, "buys_5m": 12}) is None

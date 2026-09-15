@@ -174,7 +174,7 @@ def check_paper_exits(sources, con) -> int:
         if pico > (posicao["peak_price_usd"] or 0):
             con.execute("UPDATE paper_positions SET peak_price_usd = ? WHERE id = ?", (pico, posicao["id"]))
             con.commit()
-        motivo = paper.exit_reason(con, posicao, preco, pico)
+        motivo = paper.rug_reason(con, posicao, preco, instantaneo) or paper.exit_reason(con, posicao, preco, pico)
         if not motivo:
             continue
         resultado = paper.close(con, posicao, preco, motivo)

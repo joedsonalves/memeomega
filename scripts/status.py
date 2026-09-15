@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from omega import store  # noqa: E402
+from omega import review, store  # noqa: E402
 from omega.registry import build_sources  # noqa: E402
 
 
@@ -66,6 +66,15 @@ def main() -> None:
         gasto = linha["calls"] if linha else 0
         teto = fonte.budget.monthly_credits
         print(f"   {fonte.name:<14} {gasto:>6} used" + (f" of {teto}" if teto else " (no monthly cap)"))
+    achados = review.run(con)
+    print("")
+    if achados:
+        print(" What looks wrong right now")
+        for a in achados:
+            print(f"   [{a.level}] {a.title}")
+            print(f"       {a.detail}")
+    else:
+        print(" Nothing looks wrong right now.")
     print("=" * 66)
 
 
