@@ -72,6 +72,17 @@ class Vitals:
     def window(self, minutes: int) -> Window | None:
         return self.windows.get(minutes)
 
+    def move_from_open(self) -> float | None:
+        """Last priced bar against the first. Below 1.0 means it is being sold into.
+
+        Volume says somebody is trading; this says which way. A launch can be
+        loud and finished at the same time - and one was bought that way.
+        """
+        precos = [c.close for c in self.candles if c.close]
+        if len(precos) < 2 or not precos[0]:
+            return None
+        return precos[-1] / precos[0]
+
     def as_dict(self) -> dict:
         return {
             "no_data": self.no_data,
