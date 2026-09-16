@@ -44,6 +44,14 @@ CODEX_API_KEY = text("CODEX_API_KEY")
 CODEX_MONTHLY_CREDITS = number("CODEX_MONTHLY_CREDITS", 10_000)
 BIRDEYE_API_KEY = text("BIRDEYE_API_KEY")
 BIRDEYE_RPM = number("BIRDEYE_RPM", 60)
+# Birdeye does not bill in requests, it bills in COMPUTE UNITS: the free plan
+# gets 30,000 a month, and OHLCV is one of the expensive calls. Treating it as
+# "60 requests a minute, no month" is what spent the allowance in a day and then
+# answered HTTP 400 to everything for hours. The two numbers below turn the
+# allowance into a monthly call budget the pacing can work with; the per-call
+# figure is an estimate until it is measured against a live quota.
+BIRDEYE_MONTHLY_CU = number("BIRDEYE_MONTHLY_CU", 30_000)
+BIRDEYE_CU_PER_CALL = max(1, number("BIRDEYE_CU_PER_CALL", 30))
 GECKOTERMINAL_RPM = number("GECKOTERMINAL_RPM", 30)
 DEXSCREENER_RPM = number("DEXSCREENER_RPM", 300)
 

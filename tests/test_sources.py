@@ -182,3 +182,39 @@ def test_standing_down_is_a_pause_and_not_a_verdict():
     assert gasto.standing_down_for() == 0
     gasto.spend()   # asked again, as it must be
     assert gasto.spent == 1
+
+
+def test_a_solana_address_is_not_lower_cased():
+    """`4rQdXU7eSZZy...` and `4rqdxu7eszzy...` are not the same token.
+
+    One of them exists. Lower-casing every address looked tidy - and on EVM it
+    IS right, hexadecimal being case-insensitive - but it stored 4,401 Solana
+    launches under addresses that are not on any chain. Nothing failed loudly,
+    because DexScreener happens to match case-insensitively; every Solscan link
+    was dead, every "copy contract" button handed out a broken string, and
+    Jupiter answered "no such token" to all of them.
+    """
+    from omega.store import canonical
+
+    solana = "4rQdXU7eSZZyYLTvQ5ovr1wAyhP5XDcbJyhckGpSpump"
+    assert canonical(solana) == solana, "base58 is case-sensitive - leave it alone"
+
+    # EVM: four spellings of one contract must become one row
+    evm = "0x4ED4E862860BED51A9570B96D89AF5E1B0EFEFED"
+    assert canonical(evm) == evm.lower()
+    assert canonical(evm.lower()) == canonical(evm)
+    assert canonical("  " + evm + "  ") == canonical(evm)
+
+    assert canonical("") == ""
+    assert canonical(None) == ""
+
+
+def test_the_key_of_a_launch_keeps_the_address_the_chain_uses():
+    """Identity is the contract address, so it has to BE the contract address."""
+    from omega.sources.base import Launch
+
+    solana = "N9HHgXaKjqFpEux792cGJ36HtoUgqwSij8rpSXEpump"
+    assert Launch(chain="solana", address=solana, source="t").key == ("solana", solana)
+
+    misto = "0xAbC0000000000000000000000000000000000001"
+    assert Launch(chain="bnb", address=misto, source="t").key == ("bnb", misto.lower())

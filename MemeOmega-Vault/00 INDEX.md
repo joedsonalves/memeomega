@@ -52,6 +52,7 @@ Each one produced a plausible number instead of an error:
 - [[traps/Rate limiting looks like an empty answer]]
 - [[traps/A refused price is not a price]]
 - [[traps/A protection that is off looks like one that is on]]
+- [[traps/A lower-cased address is a different token]]
 
 ## Where the rest lives
 

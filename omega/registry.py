@@ -33,9 +33,14 @@ def build_sources(con=None) -> list:
         # itself in an afternoon
         Codex(Budget("codex", config.CODEX_MONTHLY_CREDITS, requests_per_minute=120)),
         Mobula(Budget("mobula", config.MOBULA_MONTHLY_CREDITS, requests_per_minute=55)),
-        # no month to pace against - only a per-minute ceiling, kept under the
-        # published one because it is shared across every key on the account
-        Birdeye(Budget("birdeye", None, requests_per_minute=max(1, config.BIRDEYE_RPM // 2))),
+        # Birdeye HAS a month, in compute units rather than in calls, and
+        # pretending otherwise emptied it in a day. The allowance is turned into
+        # a call budget so the same pacing that protects Codex protects this
+        # one: on the free plan that is roughly a thousand calls a month, which
+        # makes it a precision instrument and not a workhorse - see
+        # ADR 007 and traps/A monthly allowance is a rate.
+        Birdeye(Budget("birdeye", max(1, config.BIRDEYE_MONTHLY_CU // config.BIRDEYE_CU_PER_CALL),
+                       requests_per_minute=max(1, config.BIRDEYE_RPM // 2))),
         GeckoTerminal(Budget("geckoterminal", None, requests_per_minute=config.GECKOTERMINAL_RPM)),
         DexScreener(Budget("dexscreener", None, requests_per_minute=config.DEXSCREENER_RPM)),
     ]
