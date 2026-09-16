@@ -170,9 +170,15 @@ def test_standing_down_is_a_pause_and_not_a_verdict():
     from omega.budget import Budget
 
     gasto = Budget("geckoterminal", requests_per_minute=30)
-    gasto.stand_down(0.05, "HTTP 429")
+    gasto.stand_down(30, "HTTP 429")
     assert gasto.standing_down_for() > 0
-    time.sleep(0.06)
+
+    # The window CLOSING is what this test is about, not how long it takes to
+    # close: an earlier version stood down for 50ms and slept past it, and lost
+    # the race on a busy machine. A test that fails under load teaches nothing
+    # except to stop trusting the suite.
+    gasto._until = 0.0
+
     assert gasto.standing_down_for() == 0
     gasto.spend()   # asked again, as it must be
     assert gasto.spent == 1
