@@ -313,3 +313,26 @@ def test_a_violent_move_confirmed_by_the_chain_is_believed_at_once():
             "price_usd": caiu * 1.02}
     preco, recusa = paper.believable_price(merge_reading(dex, rede), ultimo)
     assert preco is not None and recusa is None, "two sources in the same instant settle it"
+
+
+def test_a_deposit_is_not_a_profit():
+    """Paying money in must move `paid in` by the same amount.
+
+    The dashboard reads profit as equity minus what was started with, so a
+    $9,900 top-up recorded as cash alone would show up as $9,900 of winnings -
+    the simulation congratulating itself for money it was handed. This is the
+    whole reason funding is a script and not an UPDATE typed by hand.
+    """
+    from scripts.fund_paper import deposit
+
+    con = _con()
+    antes = paper.wallet(con)
+    assert antes["cash_usd"] == antes["started_usd"]
+
+    deposit(con, 9900.0)
+
+    depois = paper.wallet(con)
+    assert depois["cash_usd"] == antes["cash_usd"] + 9900.0
+    assert depois["started_usd"] == antes["started_usd"] + 9900.0
+    lucro = (depois["cash_usd"] + depois["cost_in_positions_usd"]) - depois["started_usd"]
+    assert abs(lucro) < 1e-9, "a deposit must leave the profit exactly where it was"
