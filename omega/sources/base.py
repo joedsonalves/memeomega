@@ -50,6 +50,13 @@ class Launch:
 QUOTA_WORDS = ("compute unit", "usage limit", "quota", "credit", "plan limit", "exceeded")
 RATE_WORDS = ("rate limit", "too many request", "throttl")
 
+#: How long to leave a source alone after it refuses. A spent allowance does not
+#: come back in a minute, so asking again on the next launch buys nothing and
+#: costs a round trip plus the pacing wait; a rate limit does pass, so that one
+#: is a short breath rather than a pause.
+QUOTA_COOLDOWN_SECONDS = 30 * 60
+RATE_COOLDOWN_SECONDS = 60
+
 
 def _refusal(nome: str, erro: urllib.error.HTTPError) -> SourceError:
     """Name the refusal by what the provider SAID, not only by its status code."""
@@ -64,6 +71,15 @@ def _refusal(nome: str, erro: urllib.error.HTTPError) -> SourceError:
     if erro.code in (429, 503) or any(p in dito for p in RATE_WORDS):
         return RateLimited(f"{nome} refused with HTTP {erro.code}: {recado}")
     return erro
+
+
+def _stand_down(fonte, recusa: SourceError) -> None:
+    """A refusal is information: stop asking, refund what served nothing."""
+    fonte.budget.refund()
+    if isinstance(recusa, OutOfQuota):
+        fonte.budget.stand_down(QUOTA_COOLDOWN_SECONDS, str(recusa))
+    elif isinstance(recusa, RateLimited):
+        fonte.budget.stand_down(RATE_COOLDOWN_SECONDS, str(recusa))
 
 
 class Source:
@@ -104,7 +120,9 @@ class Source:
             with urllib.request.urlopen(req, timeout=40) as resposta:
                 return json.loads(resposta.read().decode("utf-8"))
         except urllib.error.HTTPError as erro:
-            raise _refusal(self.name, erro) from erro
+            recusa = _refusal(self.name, erro)
+            _stand_down(self, recusa)
+            raise recusa from erro
 
     def _post(self, url: str, body: dict, headers: dict = None, credits: int = 1) -> dict:
         cabecalhos = {"User-Agent": UA, "Content-Type": "application/json"}
@@ -115,4 +133,6 @@ class Source:
             with urllib.request.urlopen(req, timeout=45) as resposta:
                 return json.loads(resposta.read().decode("utf-8"))
         except urllib.error.HTTPError as erro:
-            raise _refusal(self.name, erro) from erro
+            recusa = _refusal(self.name, erro)
+            _stand_down(self, recusa)
+            raise recusa from erro

@@ -37,3 +37,21 @@ message instead of being replaced by ours.
 **The general form:** a status code is the provider's opinion about the shape of
 the request. The body is the provider's statement about what happened. When they
 disagree, the body is the one that knows.
+
+## Asking again is not free (2026-09-16)
+
+Naming the refusal was half of it. The other half: the loop asked the exhausted
+source again for **every single launch** - 183 times in an hour, each one a
+network round trip plus the two-second pacing wait, to be told the same thing.
+Those two seconds were taken from the only source that was still answering.
+
+**The fix:** `Budget.stand_down(seconds, why)`. A quota refusal parks the source
+for thirty minutes, a rate limit for one, and during that window `spend()`
+refuses locally with `Paced` - no call, no sleep, and the reason carried in the
+message. The credit charged for the refused call is refunded, because nothing
+was served.
+
+Deliberately a pause and not a verdict: a quota window reopens and a rate limit
+passes, so the source is asked again when it expires. A source written off
+permanently is a source that never comes back, and there are five of them
+precisely so that one refusing is survivable.
