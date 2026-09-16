@@ -24,6 +24,8 @@ It does not buy anything real. Before it ever does, read
 - Paper trading on, $100, $1 per ticket, entry at $2,000 of five-minute volume.
 - Exit: hold to the target, unless a **stop-win** is set - see
   [[decisions/ADR 008 - The stop-win is a switch, not another layer]].
+- Open positions re-priced every 10s between cycles, keyless - see
+  [[decisions/ADR 010 - Watching is cheap, measuring is not]].
 - Dashboard on `http://localhost:8500`, settings editable there.
 
 ## Current priority
