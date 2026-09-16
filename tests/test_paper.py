@@ -371,3 +371,45 @@ def test_an_empty_wallet_is_reported_and_a_refilled_one_is_not_alarming():
     con.commit()
     magra = review.the_money_ran_out(con)
     assert magra and magra[0].level == review.WARNING
+
+
+def test_a_launch_nobody_can_resolve_does_not_hold_up_the_queue():
+    """`ORDER BY born_at_ms LIMIT 5` is the same five every cycle, forever.
+
+    Measured in the live database: 35 matured launches waiting, the five oldest
+    unresolvable, and the thirty behind them never reached. A failure that is
+    not written down is a failure that repeats.
+    """
+    con = _con()
+    agora = store.now_ms()
+    velho = agora - 48 * 3_600_000
+
+    for i in range(8):
+        con.execute("INSERT INTO launches (chain,address,symbol,born_at_ms,first_seen_ms,seen_by)"
+                    " VALUES ('bnb',?,?,?,?,'[]')", (f"0x{i}", f"T{i}", velho + i * 1000, agora))
+        con.execute("INSERT INTO vitals (chain,address,taken_at_ms,no_data,payload)"
+                    " VALUES ('bnb',?,?,0,'{}')", (f"0x{i}", agora))
+    con.commit()
+
+    fila = store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)
+    assert [l["symbol"] for l in fila] == ["T0", "T1", "T2"], "oldest first, as before"
+
+    for l in fila:
+        store.record_outcome_miss(con, l["chain"], l["address"], "nobody serves candles")
+
+    seguinte = store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)
+    assert [l["symbol"] for l in seguinte] == ["T3", "T4", "T5"], \
+        "the ones that just failed must not be tried again immediately"
+
+    # a launch never tried outranks one that failed an hour ago, so the queue
+    # works through the backlog before coming back round
+    for l in seguinte:
+        store.record_outcome_miss(con, l["chain"], l["address"], "nobody serves candles")
+    assert [l["symbol"] for l in store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)]         == ["T6", "T7"], "the never-tried ones are reached at last"
+
+    # and after the back-off the failures come round again rather than being abandoned
+    con.execute("UPDATE outcome_misses SET last_try_ms = ?", (agora - 2 * 3_600_000,))
+    con.commit()
+    voltaram = store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)
+    assert [l["symbol"] for l in voltaram][:3] == ["T0", "T1", "T2"]
+    assert con.execute("SELECT tries FROM outcome_misses WHERE address='0x0'").fetchone()[0] == 1

@@ -77,6 +77,15 @@ CREATE TABLE IF NOT EXISTS safety (
 );
 CREATE INDEX IF NOT EXISTS ix_safety_token ON safety (chain, address);
 
+CREATE TABLE IF NOT EXISTS outcome_misses (
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0,
+  last_try_ms INTEGER NOT NULL,
+  reason TEXT,
+  PRIMARY KEY (chain, address)
+);
+
 CREATE TABLE IF NOT EXISTS api_usage (
   source TEXT NOT NULL,
   month TEXT NOT NULL,
@@ -175,6 +184,43 @@ def record_snapshot(con, chain: str, address: str, payload: dict) -> None:
         (chain, canonical(address), now_ms(), payload.get("source", "?"), json.dumps(payload)),
     )
     con.commit()
+
+
+def record_outcome_miss(con, chain: str, address: str, reason: str | None) -> None:
+    """Remember that this one could not be answered, and when.
+
+    Without it the queue is `ORDER BY born_at_ms LIMIT 5`, which is the same
+    five launches every cycle for as long as they keep failing - and the thirty
+    behind them are never reached at all. A failure that is not written down is
+    a failure that repeats.
+    """
+    con.execute(
+        "INSERT INTO outcome_misses (chain, address, tries, last_try_ms, reason) VALUES (?,?,1,?,?)"
+        " ON CONFLICT(chain, address) DO UPDATE SET tries = tries + 1,"
+        " last_try_ms = excluded.last_try_ms, reason = excluded.reason",
+        (chain, canonical(address), now_ms(), reason),
+    )
+    con.commit()
+
+
+def pending_outcomes(con, mature_before_ms: int, limit: int = 5, retry_after_ms: int = 3_600_000) -> list:
+    """Matured launches that still have no outcome, least recently tried first.
+
+    Something that has never been tried goes ahead of something that failed an
+    hour ago, and something that failed a minute ago waits. A launch nobody can
+    resolve should cost one attempt an hour, not one attempt a cycle forever.
+    """
+    return con.execute(
+        "SELECT l.* FROM launches l"
+        " LEFT JOIN outcome_misses m ON m.chain=l.chain AND m.address=l.address"
+        " WHERE l.born_at_ms <= ?"
+        " AND NOT EXISTS (SELECT 1 FROM outcomes o WHERE o.chain=l.chain AND o.address=l.address)"
+        " AND EXISTS (SELECT 1 FROM vitals v WHERE v.chain=l.chain AND v.address=l.address"
+        "             AND v.no_data=0)"
+        " AND COALESCE(m.last_try_ms, 0) <= ?"
+        " ORDER BY COALESCE(m.last_try_ms, 0), l.born_at_ms LIMIT ?",
+        (mature_before_ms, now_ms() - retry_after_ms, limit),
+    ).fetchall()
 
 
 def record_outcome(con, chain: str, address: str, peak: float | None, minutes_to_peak: float | None,
