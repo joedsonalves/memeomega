@@ -331,3 +331,29 @@ def test_which_side_is_the_money_decides_the_price_not_the_label():
     # and the decimals are undone on the side that owns them
     com_casas = mid_price(quatro, True, casas_base=18, casas_quote=6, quote_usd=1.0)
     assert abs(com_casas - 4.0 * 10 ** 12) < 1.0
+
+
+def test_the_chain_reader_refuses_a_window_it_would_hammer():
+    """One query per minute is what makes a bucket exact and a day ruinous.
+
+    The outcome resolver asks for twenty-four hours. Through here that is 1,440
+    minute-queries plus their block searches - about four thousand calls for one
+    token, against a free public endpoint, five tokens a cycle. Refusing is what
+    lets the resolver move to a source that can answer.
+    """
+    from omega.budget import Budget
+    from omega.errors import NotSupported
+    from omega.sources.robinhood_rpc import MAX_WINDOW_MINUTES, RobinhoodRPC
+
+    fonte = RobinhoodRPC(Budget("robinhood-rpc", None))
+    pool = "0x" + "a" * 64
+    um_dia = 24 * 60 * 60_000
+
+    try:
+        fonte.candles_1m("robinhood", pool, 0, um_dia)
+    except NotSupported as recusa:
+        assert "first minutes" in str(recusa)
+    else:
+        raise AssertionError("a day must be refused before a single call is made")
+
+    assert MAX_WINDOW_MINUTES >= 20, "a 15-minute portrait of a 20-minute-old token must fit"
