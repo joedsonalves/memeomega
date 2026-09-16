@@ -63,6 +63,9 @@ CYCLE_SECONDS = number("OMEGA_CYCLE_SECONDS", 120)
 
 # --- paper trading: fictitious money, no wallet, no chain interaction ---
 PAPER_TRADING = text("PAPER_TRADING", "true").lower() in ("1", "true", "yes", "on")
+# Seeds the wallet ONCE, on the day the database is created. Changing it later
+# does nothing, which is correct - a wallet is state - and is also exactly what a
+# broken setting looks like. `scripts.fund_paper` is how money is added after.
 PAPER_START_USD = float(text("PAPER_START_USD", "100") or 100)
 PAPER_STAKE_USD = float(text("PAPER_STAKE_USD", "1") or 1)
 PAPER_MAX_POSITIONS = number("PAPER_MAX_POSITIONS", 25)
