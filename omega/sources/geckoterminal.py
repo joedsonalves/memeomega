@@ -18,9 +18,11 @@ NETWORKS = {"solana": "solana", "bnb": "bsc", "base": "base", "polygon": "polygo
 
 
 class GeckoTerminal(Source):
+    # its candles are per pool, and the pool is not the token
     name = "geckoterminal"
     discovers = True
     serves_candles = True
+    needs_pool = True
     chains = tuple(NETWORKS)
 
     BASE = "https://api.geckoterminal.com/api/v2"

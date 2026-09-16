@@ -18,6 +18,7 @@ from .sources.codex import Codex
 from .sources.dexscreener import DexScreener
 from .sources.geckoterminal import GeckoTerminal
 from .sources.mobula import Mobula
+from .sources.robinhood_rpc import RobinhoodRPC
 
 
 def build_sources(con=None) -> list:
@@ -43,6 +44,11 @@ def build_sources(con=None) -> list:
                        requests_per_minute=max(1, config.BIRDEYE_RPM // 2))),
         GeckoTerminal(Budget("geckoterminal", None, requests_per_minute=config.GECKOTERMINAL_RPM)),
         DexScreener(Budget("dexscreener", None, requests_per_minute=config.DEXSCREENER_RPM)),
+        # and the one that asks nobody: the chain itself, for the chain that no
+        # vendor will serve for free. Last in the order because it costs more
+        # calls than an API does - and first in practice on Robinhood, because
+        # it is the only one still answering there.
+        RobinhoodRPC(Budget("robinhood-rpc", None, requests_per_minute=config.ROBINHOOD_RPC_RPM)),
     ]
     usaveis = [f for f in fontes if f.available()]
     if con is not None:

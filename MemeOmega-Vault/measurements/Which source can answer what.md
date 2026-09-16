@@ -13,6 +13,7 @@ No single provider covers the question. This table is why there are five.
 | **Birdeye** | yes | **yes** | `new_listing` | yes | yes | 60 rpm, account-wide |
 | **GeckoTerminal** | **no** | no | `new_pools` | yes (per pool) | no | ~30 rpm |
 | **DexScreener** | **no** | **yes** | no | no | yes, **buys vs sells** | generous |
+| **the chain itself** | **no** | **only** | no | **yes, from swap logs** | no | public RPC, no month |
 
 ## What each one is actually for
 
@@ -115,3 +116,19 @@ for something that fills the candle gap. What survived:
 **The uncomfortable part:** every one of those services is Solana-only, and
 Solana is the chain that already works. The hole is Robinhood Chain, and none of
 them reach it.
+
+## The sixth source, which is not a vendor (2026-09-16)
+
+Robinhood Chain has five public RPC endpoints and 0.101s blocks, and the swaps
+are in the logs. Reading them directly ended the coverage hole that no ordering
+could fix - see
+[[../decisions/ADR 009 - Robinhood Chain is read from the chain, not from a vendor]].
+
+It answers the one question none of the five could: **the first minutes of a
+launch on the chain this project cares about most**, anchored on the contract's
+birth rather than on a rolling window. It costs ~30 RPC calls and ~7 seconds per
+portrait, and it has no month to run out of.
+
+What it still cannot do: discovery (a new pool has to be noticed by somebody
+first), snapshots, or anything outside Robinhood Chain until the same treatment
+is given to BNB and Base - which are covered today and do not need it yet.

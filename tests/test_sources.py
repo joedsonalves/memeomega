@@ -218,3 +218,62 @@ def test_the_key_of_a_launch_keeps_the_address_the_chain_uses():
 
     misto = "0xAbC0000000000000000000000000000000000001"
     assert Launch(chain="bnb", address=misto, source="t").key == ("bnb", misto.lower())
+
+
+def test_a_negative_swap_amount_is_not_a_number_near_two_to_the_256():
+    """Uniswap V4 writes what the pool paid out as a negative int128.
+
+    Read as unsigned - which is what `int(word, 16)` does - it becomes a number
+    around 1.15e77, and a volume built out of those is not wrong by a little.
+    It is the same shape as reading a missing value as zero: arithmetic that
+    completes and answers.
+    """
+    from omega.sources.robinhood_rpc import decode_swap
+
+    # a real Swap payload from block 64253277 on Robinhood Chain
+    dados = ("0x" + "f" * 47 + "f2766000"
+             + "0" * 55 + "d89a0000"
+             + "0" * 64
+             + "0" * 64
+             + "0" * 64
+             + "0" * 64)
+    a0, a1 = decode_swap(dados)
+    assert a0 < 0, "the pool paying out is a negative amount"
+    assert a1 > 0, "and the other side of the same swap is positive"
+    assert abs(a0) < 10 ** 30, "a two's complement value read as unsigned would be ~1e77"
+
+
+def test_the_pool_is_a_capability_not_a_source_name():
+    """The aggregator used to ask "is this geckoterminal?" to decide.
+
+    That is a capability written down in the wrong file, and it was about to be
+    wrong twice: the Robinhood source needs a pool for a completely different
+    reason - Uniswap V4 has no pair contracts at all.
+    """
+    from omega.sources.dexscreener import DexScreener
+    from omega.sources.geckoterminal import GeckoTerminal
+    from omega.sources.robinhood_rpc import RobinhoodRPC
+
+    assert GeckoTerminal.needs_pool is True
+    assert RobinhoodRPC.needs_pool is True
+    assert DexScreener.needs_pool is False
+
+
+def test_robinhood_refuses_an_address_where_a_pool_id_belongs():
+    """A 40-hex address is not a 32-byte poolId, and V4 has no pair contracts.
+
+    Filtering logs by a contract address here finds exactly nothing, which
+    would be recorded as "this launch never traded".
+    """
+    from omega.budget import Budget
+    from omega.errors import NotSupported
+    from omega.sources.robinhood_rpc import RobinhoodRPC
+
+    fonte = RobinhoodRPC(Budget("robinhood-rpc", None))
+    for errado in ("0x786d42bc32fcea61e75c87128ed4ac144133bba3", "", None):
+        try:
+            fonte.candles_1m("robinhood", errado, 0, 60_000)
+        except NotSupported:
+            pass
+        else:
+            raise AssertionError(f"{errado!r} must be refused, not searched for")

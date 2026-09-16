@@ -90,6 +90,10 @@ class Source:
     discovers = False
     serves_candles = False
     serves_snapshot = False
+    #: True when candles are served per POOL rather than per token. The
+    #: aggregator used to check this by source name, which is a capability
+    #: written down in the wrong file - and it was about to be wrong twice.
+    needs_pool = False
     chains = ()
 
     def __init__(self, budget: Budget):

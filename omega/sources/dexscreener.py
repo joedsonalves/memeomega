@@ -64,6 +64,10 @@ class DexScreener(Source):
         txns = (par.get("txns") or {}).get("m5") or {}
         return {
             "source": self.name,
+            # The pool is what a per-pool source needs and what reading the
+            # chain directly needs, and this is the only place it reliably
+            # appears. On Uniswap V4 it is a 32-byte poolId, not an address.
+            "pool": par.get("pairAddress"),
             "symbol": (par.get("baseToken") or {}).get("symbol"),
             "name": (par.get("baseToken") or {}).get("name"),
             "born_at_ms": par.get("pairCreatedAt"),

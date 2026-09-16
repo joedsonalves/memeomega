@@ -70,9 +70,10 @@ def measure_launch(sources, chain: str, address: str, born_at_ms: int, minutes: 
         if not fonte.serves_candles or not fonte.covers(chain):
             continue
         alvo = address
-        if fonte.name == "geckoterminal":
+        if fonte.needs_pool:
             if not pool:
-                continue  # its candles are per pool, and we do not know it
+                motivos.append(f"{fonte.name}: the pool is not known yet")
+                continue
             alvo = pool
         try:
             velas = fonte.candles_1m(chain, alvo, de, ate)
