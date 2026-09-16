@@ -281,8 +281,13 @@ async function carregar() {
     ? `stop-win at +${(d.rules.stop_win * 100).toFixed(0)}% (hold-until and give-back ignored)`
     : `hold to +${(d.rules.target * 100).toFixed(0)}% then give back `
       + `${(d.rules.giveback * 100).toFixed(0)}% of the excess`;
+  // How often it LOOKS belongs next to what it looks for: an exit rule is only
+  // as sharp as the interval it is checked on.
+  const olhada = d.rules.watch_seconds > 0
+    ? `checked every ${d.rules.watch_seconds}s`
+    : 'checked once per cycle';
   $('foot').textContent = `entry: 5-minute volume >= ${usd(d.rules.min_volume_5m)} with at most `
-    + `${d.rules.max_silent} silent minutes · exit: ${saida} · stake ${usd(d.rules.stake)}`;
+    + `${d.rules.max_silent} silent minutes · exit: ${saida}, ${olhada} · stake ${usd(d.rules.stake)}`;
 }
 
 let cfgDefs = [], cfgDirty = false;
@@ -417,6 +422,7 @@ def _state() -> dict:
         "rules": {
             "min_volume_5m": settings.get(con2, "paper_min_volume_5m"),
             "max_silent": settings.get(con2, "paper_max_silent_minutes"),
+            "watch_seconds": settings.get(con2, "watch_seconds"),
             "stop_win": settings.get(con2, "paper_stop_win_pct"),
             "target": settings.get(con2, "paper_target_pct"),
             "giveback": settings.get(con2, "paper_giveback_pct"),
