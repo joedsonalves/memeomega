@@ -361,7 +361,15 @@ def _state() -> dict:
     # BELIEVED is ever written. It used to come from the newest snapshot, and a
     # refused reading was being stored back as a fresh one - so a change frozen
     # for hours carried a timestamp saying "just now".
-    parado_apos = max(10.0, settings.get(con, "cycle_seconds") * 3 / 60.0)
+    # Stale has to mean "older than this thing normally is", and that changed
+    # when the watch pass started re-pricing every ten seconds. Ten minutes was
+    # a sane floor when a price arrived once a cycle; now a price two minutes
+    # old is already a price nobody could refresh, and a threshold that never
+    # trips is a threshold that never warns.
+    ciclo = settings.get(con, "cycle_seconds")
+    olhada = settings.get(con, "watch_seconds")
+    esperado = (olhada + ciclo) if olhada > 0 else ciclo * 3
+    parado_apos = max(2.0, esperado * 2 / 60.0)
     for p in paper.open_positions(con):
         atual = p["last_price_usd"]
         idade = _minutos(p["last_price_at_ms"])
