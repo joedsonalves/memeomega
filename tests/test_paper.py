@@ -194,3 +194,52 @@ def test_a_position_is_priced_the_moment_it_opens():
     assert linha["last_price_at_ms"] is not None
     # the gap between the two is the friction, and it is real from second one
     assert linha["entry_price_usd"] > linha["last_price_usd"]
+
+
+def test_the_exit_queue_prices_the_perishable_first():
+    """Newest-first spent two minutes on tokens that had already rugged.
+
+    The walk takes about two minutes of sequential network calls, so a place in
+    this queue is time a gain has to survive before anybody looks at it. The
+    position at -96% will still be at -96% at the end of it.
+    """
+    con = _con()
+    con.executemany(
+        "INSERT INTO paper_positions (chain, address, symbol, quantity, entry_price_usd, cost_usd,"
+        " last_price_usd, last_price_at_ms, opened_at_ms) VALUES ('bnb',?,?,1000,1.0,1,?,1,?)",
+        [
+            ("0xa", "RUGGED", 0.04, 500),      # -96%, and it will stay there
+            ("0xb", "WINNER", 1.68, 400),      # +68%, and it will not
+            ("0xc", "NEWEST", 0.995, 900),     # flat, opened last
+            ("0xd", "UNREADABLE", None, 300),  # nobody can price it at all
+        ],
+    )
+    con.commit()
+
+    fila = [p["symbol"] for p in paper.exit_queue(con)]
+    assert fila == ["WINNER", "NEWEST", "RUGGED", "UNREADABLE"]
+    # and the table itself still reads newest first, which is a different job
+    assert [p["symbol"] for p in paper.open_positions(con)][0] == "NEWEST"
+
+
+def test_a_stop_loss_typed_as_a_positive_number_still_protects():
+    """It was saved as +10 from the dashboard and `stop < 0` was False.
+
+    The protection sat on the screen with a number next to it and did nothing,
+    which is the failure this project exists to refuse: silence that reads as
+    safety.
+    """
+    con = _con()
+    posicao = _posicao(con, entry=1.0)
+
+    cfg.set(con, "paper_stop_loss_pct", "10")
+    motivo = paper.exit_reason(con, posicao, 0.85, 1.0)
+    assert motivo and "stop-loss" in motivo
+
+    cfg.set(con, "paper_stop_loss_pct", "-10")
+    assert paper.exit_reason(con, posicao, 0.85, 1.0) == motivo, "the sign must not change the meaning"
+
+    # above the line nothing fires, and zero is still off
+    assert paper.exit_reason(con, posicao, 0.95, 1.0) is None
+    cfg.set(con, "paper_stop_loss_pct", "0")
+    assert paper.exit_reason(con, posicao, 0.01, 1.0) is None

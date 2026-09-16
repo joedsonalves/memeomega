@@ -21,12 +21,42 @@ class DexScreener(Source):
 
     BASE = "https://api.dexscreener.com"
 
+    #: The token endpoint takes several contracts at once, comma separated, for
+    #: one request and one rate-limit slot. That is the difference between
+    #: pricing every open position in half a second and walking the list one
+    #: paced call at a time.
+    BATCH = 30
+
     def snapshot(self, chain: str, address: str) -> dict:
         dados = self._get(f"{self.BASE}/latest/dex/tokens/{address}")
-        pares = [p for p in (dados.get("pairs") or []) if p.get("chainId") == CHAINS[chain]]
+        return self._best(chain, dados.get("pairs") or [])
+
+    def snapshots(self, chain: str, addresses) -> dict:
+        """Several tokens in ONE request, keyed by lowercase address.
+
+        Anything the API does not know about is simply absent from the result -
+        a missing key means no answer, never an empty reading.
+        """
+        saida = {}
+        enderecos = [a for a in addresses if a]
+        for inicio in range(0, len(enderecos), self.BATCH):
+            lote = enderecos[inicio:inicio + self.BATCH]
+            dados = self._get(f"{self.BASE}/latest/dex/tokens/{','.join(lote)}")
+            pares = dados.get("pairs") or []
+            for endereco in lote:
+                alvo = endereco.lower()
+                meus = [p for p in pares
+                        if ((p.get("baseToken") or {}).get("address") or "").lower() == alvo]
+                instantaneo = self._best(chain, meus)
+                if instantaneo:
+                    saida[alvo] = instantaneo
+        return saida
+
+    def _best(self, chain: str, pares: list) -> dict:
+        """The pair with the most liquidity is the one that describes the token."""
+        pares = [p for p in pares if p.get("chainId") == CHAINS[chain]]
         if not pares:
             return {}
-        # the pair with the most liquidity is the one that describes the token
         par = max(pares, key=lambda p: float(((p.get("liquidity") or {}).get("usd")) or 0))
         txns = (par.get("txns") or {}).get("m5") or {}
         return {

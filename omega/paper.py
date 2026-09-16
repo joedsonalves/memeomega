@@ -165,8 +165,31 @@ def wallet(con) -> dict:
 
 
 def open_positions(con) -> list:
+    """Newest first - this order is for reading, not for acting on."""
     return con.execute(
         "SELECT * FROM paper_positions WHERE closed_at_ms IS NULL ORDER BY opened_at_ms DESC"
+    ).fetchall()
+
+
+def exit_queue(con) -> list:
+    """The same positions, in the order they need a price: perishable first.
+
+    Pricing twenty-five positions takes about two minutes of network calls, one
+    after another, so a position's place in this queue is how long its gain has
+    to survive before anybody looks at it. Newest-first spent those two minutes
+    on tokens that had already rugged, and a memecoin at +68% does not wait.
+
+    A position at -96% will still be at -96% at the end of the walk - a pool
+    that was pulled stays pulled. So the order is the largest unrealised gain
+    first, measured on the last price that was believed, and the ones nobody
+    could price at all at the back: they have nothing left to lose and they are
+    the slowest to answer.
+    """
+    return con.execute(
+        "SELECT * FROM paper_positions WHERE closed_at_ms IS NULL"
+        " ORDER BY CASE WHEN last_price_usd IS NULL OR entry_price_usd IS NULL OR entry_price_usd = 0"
+        "            THEN -1 ELSE last_price_usd / entry_price_usd END DESC,"
+        " opened_at_ms DESC"
     ).fetchall()
 
 
@@ -449,8 +472,12 @@ def exit_reason(con, position, price: float, peak: float) -> str | None:
     variacao = (price - entrada) / entrada
     ganho_pico = (max(peak, price) - entrada) / entrada
 
-    stop = settings.get(con, "paper_stop_loss_pct")
-    if stop < 0 and variacao <= stop:
+    # Typed as a fall and read as a fall: 10 and -10 both mean "close at -10%".
+    # It was saved as +10 once, `stop < 0` was False, and the protection was
+    # simply off - listed on the dashboard with a number next to it, doing
+    # nothing at all. A protection that is off must not look like one that is on.
+    stop = abs(settings.get(con, "paper_stop_loss_pct"))
+    if stop > 0 and variacao <= -stop:
         return f"stop-loss ({variacao:.0%})"
     tempo = settings.get(con, "paper_time_stop_hours")
     if tempo > 0:

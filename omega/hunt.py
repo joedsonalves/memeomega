@@ -133,6 +133,55 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
     return juntado
 
 
+def quick_prices(sources, rows, log=print) -> dict:
+    """One request per chain for a whole list of tokens, keyed by (chain, address).
+
+    `cross_check` asks every free source about ONE token. The free sources are
+    paced - Birdeye and GeckoTerminal at one call every two seconds - so asking
+    all of them about every open position turned a list of twenty-five into a
+    two-minute walk, and a gain that has to survive a two-minute walk is not a
+    gain: the position at +68% was priced ninety seconds after the one that had
+    already rugged.
+
+    DexScreener takes thirty contracts in a single call and reports everything
+    an open position needs - price, liquidity, buys and sells. What comes back
+    here has the same shape `cross_check` produces, so the caller can escalate
+    to the full cross-check for the few readings the batch cannot settle alone.
+    """
+    fonte = next((f for f in sources if f.name == "dexscreener" and f.serves_snapshot), None)
+    if fonte is None:
+        return {}
+    por_rede: dict = {}
+    for linha in rows:
+        if fonte.covers(linha["chain"]):
+            por_rede.setdefault(linha["chain"], []).append(linha["address"])
+
+    saida = {}
+    for chain, enderecos in por_rede.items():
+        try:
+            lote = fonte.snapshots(chain, enderecos)
+        except (SourceError, NotSupported) as erro:
+            log(f"  [{fonte.name}] batch for {chain} unavailable: {erro}")
+            continue
+        except Exception as erro:
+            log(f"  [{fonte.name}] batch for {chain} failed: {type(erro).__name__}")
+            continue
+        for endereco, dados in lote.items():
+            saida[(chain, endereco)] = _one_source_snapshot(fonte.name, dados)
+    return saida
+
+
+def _one_source_snapshot(nome: str, dados: dict) -> dict:
+    """A single provider's reading, shaped like a merged one so it reads the same."""
+    juntado: dict = {"sources": [nome]}
+    if dados.get("price_usd"):
+        juntado["prices"] = {nome: dados["price_usd"]}
+    for chave, valor in dados.items():
+        if chave != "source" and valor not in (None, ""):
+            juntado[chave] = valor
+    return juntado
+
+
 def age_minutes(born_at_ms: int | None) -> float | None:
     if not born_at_ms:
         return None
