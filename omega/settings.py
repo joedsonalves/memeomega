@@ -200,6 +200,41 @@ def set(con, key: str, value: Any) -> Any:
     return converted
 
 
+def set_many(con, valores: dict) -> dict:
+    """Save a whole form, or none of it.
+
+    Saving field by field meant one bad number left the configuration half
+    changed: the stake already written, the stop-win not, and a single "error"
+    on screen naming neither. A hunt then runs on a mixture nobody chose.
+
+    Every value is converted first - which is where a bad one is found - and
+    only then is anything written. The error names the field, because "could not
+    convert string to float" in a form of twenty-four is not an error message.
+    """
+    convertidos = {}
+    for chave, valor in valores.items():
+        if chave not in BY_KEY:
+            raise KeyError(f"{chave} is not a setting")
+        definicao = BY_KEY[chave]
+        bruto = str(valor).strip()
+        if definicao.kind in ("int", "float", "usd", "pct"):
+            bruto = bruto.replace(",", ".")
+        try:
+            convertidos[chave] = _convert(definicao, bruto)
+        except (TypeError, ValueError):
+            raise ValueError(f"{definicao.label}: {valor!r} is not a {definicao.kind}") from None
+
+    ensure_schema(con)
+    for chave, valor in convertidos.items():
+        con.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (chave, _serialise(BY_KEY[chave], valor)),
+        )
+    con.commit()
+    return convertidos
+
+
 def chains(con) -> tuple[str, ...]:
     """The chains to hunt, with anything unrecognisable thrown away.
 
