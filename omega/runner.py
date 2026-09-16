@@ -286,7 +286,7 @@ def check_paper_exits(sources, con, rapido: bool = False) -> int:
         motivo = paper.rug_reason(con, posicao, preco, instantaneo) or paper.exit_reason(con, posicao, preco, pico)
         if not motivo:
             continue
-        resultado = paper.close(con, posicao, preco, motivo)
+        resultado = paper.close(con, posicao, preco, motivo, instantaneo)
         fechadas += 1
         log(f"  SOLD {nome:<12} {motivo} -> pnl ${resultado['pnl_usd']:+.2f}")
     return fechadas
