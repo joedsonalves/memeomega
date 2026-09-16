@@ -431,8 +431,7 @@ def test_the_future_birth_alarm_is_actually_wired_up():
     assert achados and achados[0].level == review.CRITICAL
     assert "future" in achados[0].title
 
-    assert review.births_are_believable(sqlite3.connect(":memory:")) == [] \
-        if False else True   # an empty database has nothing to complain about
+    # and a birth in the past says nothing at all
     con.execute("UPDATE launches SET born_at_ms = ?", (store.now_ms() - 60_000,))
     con.commit()
     assert review.births_are_believable(con) == []
