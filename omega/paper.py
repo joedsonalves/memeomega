@@ -16,6 +16,11 @@ that line**. With the defaults, a peak of +5000% closes at +4000% and a peak of
 +10000% closes at +6500%. It is deliberately a lottery-ticket rule, and the
 measured base rate says it will almost never fire - which is exactly the thing
 worth finding out with fake money instead of real.
+
+There is a second exit, off by default: a **stop-win** that takes the position
+at a fixed gain. Above zero it replaces the pair above entirely - target and
+give-back are not consulted - because the two rules answer the same question in
+opposite ways, and running both would mean neither of them is being tested.
 """
 
 from __future__ import annotations
@@ -29,6 +34,18 @@ from . import config, safety as safety_mod, settings, store
 DEX_FEE_PCT = 0.005          # each leg
 GAS_USD_PER_LEG = 0.05       # measured on Robinhood Chain
 SLIPPAGE_CAP = 0.5
+
+
+#: Columns added after the table already existed in a running database. The
+#: CREATE TABLE below is what a new database gets; this is what an old one is
+#: brought up to - and a position open for hours is exactly the one whose price
+#: history is worth carrying across.
+LATER_COLUMNS = {
+    "last_price_usd": "REAL",
+    "last_price_at_ms": "INTEGER",
+    "pending_price_usd": "REAL",
+    "price_note": "TEXT",
+}
 
 
 @dataclass
@@ -58,6 +75,10 @@ def ensure_schema(con) -> None:
           cost_usd REAL NOT NULL,
           gas_paid_usd REAL NOT NULL DEFAULT 0,
           peak_price_usd REAL,
+          last_price_usd REAL,
+          last_price_at_ms INTEGER,
+          pending_price_usd REAL,
+          price_note TEXT,
           opened_at_ms INTEGER NOT NULL,
           closed_at_ms INTEGER,
           open_reason TEXT
@@ -91,6 +112,13 @@ def ensure_schema(con) -> None:
         );
         """
     )
+    existentes = {c["name"] for c in con.execute("PRAGMA table_info(paper_positions)")}
+    for coluna, tipo in LATER_COLUMNS.items():
+        if coluna not in existentes:
+            con.execute(f"ALTER TABLE paper_positions ADD COLUMN {coluna} {tipo}")
+    if "last_price_usd" not in existentes:
+        _backfill_last_price(con)
+
     linha = con.execute("SELECT 1 FROM paper_wallet WHERE id = 1").fetchone()
     if linha is None:
         con.execute(
@@ -98,6 +126,25 @@ def ensure_schema(con) -> None:
             (config.PAPER_START_USD, config.PAPER_START_USD, store.now_ms()),
         )
     con.commit()
+
+
+def _backfill_last_price(con) -> None:
+    """Move the last price of every open position out of `snapshots` and onto it.
+
+    Without this, every position already open would read as never priced on the
+    first cycle after the upgrade - which looks exactly like the failure the
+    column was added to make visible.
+    """
+    con.execute(
+        "UPDATE paper_positions SET"
+        " last_price_usd = (SELECT json_extract(s.payload,'$.price_usd') FROM snapshots s"
+        "  WHERE s.chain=paper_positions.chain AND s.address=paper_positions.address"
+        "  ORDER BY s.taken_at_ms DESC LIMIT 1),"
+        " last_price_at_ms = (SELECT s.taken_at_ms FROM snapshots s"
+        "  WHERE s.chain=paper_positions.chain AND s.address=paper_positions.address"
+        "  ORDER BY s.taken_at_ms DESC LIMIT 1)"
+        " WHERE closed_at_ms IS NULL"
+    )
 
 
 def wallet(con) -> dict:
@@ -243,11 +290,15 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     motivo = (f"first 5 minutes: ${janela.volume_usd:,.0f} traded, {janela.silent_minutes} silent, "
               f"safety {assessment.verdict}")
 
+    # `last_price_usd` starts at the MARKET price, not the price paid: the gap
+    # between them is the friction, and a position that reads -0.5% one second
+    # after opening is reading it correctly.
     con.execute(
         "INSERT INTO paper_positions (chain, address, symbol, quantity, entry_price_usd, cost_usd,"
-        " gas_paid_usd, peak_price_usd, opened_at_ms, open_reason) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        " gas_paid_usd, peak_price_usd, last_price_usd, last_price_at_ms, opened_at_ms, open_reason)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (chain, address.lower(), symbol, quantidade, preco_execucao, stake,
-         GAS_USD_PER_LEG, preco_execucao, store.now_ms(), motivo),
+         GAS_USD_PER_LEG, preco_execucao, preco, store.now_ms(), store.now_ms(), motivo),
     )
     con.execute(
         "INSERT INTO paper_trades (chain, address, symbol, side, at_ms, price_usd, quantity, usd,"
@@ -262,44 +313,100 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
 
 
 #: A reading this far from the last known price is not believed on its own.
-#: It has to be corroborated by a second source - because the whole point of
-#: this project is a token that multiplies, so a hard ceiling would reject
-#: exactly the event being hunted.
+#: It has to be corroborated - because the whole point of this project is a
+#: token that multiplies, so a hard ceiling would reject exactly the event
+#: being hunted.
 PRICE_SANITY_RATIO = 50.0
 
+#: Two readings this close to each other corroborate one another. They may
+#: arrive from two sources in the same instant, or from ONE source twice, a
+#: cycle apart - the second form is what was missing: a token that rugged to
+#: dust is reported by DexScreener alone, the same number every cycle, and
+#: refusing it forever froze the position at a price that no longer existed.
+PRICE_AGREEMENT_RATIO = 2.0
 
-def believable_price(snapshot: dict, last_known: float | None) -> tuple[float | None, str | None]:
-    """The price to use, and why another one was refused.
+
+def reading(snapshot: dict | None) -> float | None:
+    """The one price a snapshot reports - the median when the sources disagree."""
+    precos = (snapshot or {}).get("prices") or {}
+    if precos:
+        valores = sorted(precos.values())
+        return valores[len(valores) // 2]
+    return (snapshot or {}).get("price_usd") or None
+
+
+def believable_price(snapshot: dict, last_known: float | None,
+                     pending: float | None = None) -> tuple[float | None, str | None]:
+    """The price to act on, and why another one was refused.
 
     A position showed a peak of 2,295,235x because one reading came back at
     $72.20 for a token trading at $0.000031 - a different token entirely, or a
     cached answer for one. The peak only ever rises, so a single bad number
     poisons it permanently.
 
-    Corroboration decides it: a wild move confirmed by two sources is believed,
-    because that is the event this project exists to catch. Alone, it is not.
+    Corroboration decides it, in two forms: a second source in the same instant,
+    or the same reading arriving again on the next check. `pending` is what was
+    refused last time, and two readings minutes apart are not one cached answer.
+
+    **A refusal is not a price.** This returns None, never the old number:
+    handing the caller back the last known price is how a frozen position came
+    to look freshly measured on the dashboard, hour after hour.
     """
-    precos = (snapshot or {}).get("prices") or {}
-    if not precos:
-        valor = (snapshot or {}).get("price_usd")
-        return (valor, None) if valor else (None, None)
-
-    valores = sorted(precos.values())
-    mediana = valores[len(valores) // 2]
+    lido = reading(snapshot)
+    if lido is None:
+        return None, None
     if not last_known:
-        return mediana, None
+        return lido, None
 
-    razao = max(mediana / last_known, last_known / mediana) if mediana and last_known else 1.0
+    razao = max(lido / last_known, last_known / lido)
     if razao < PRICE_SANITY_RATIO:
-        return mediana, None
+        return lido, None
 
-    # wild move: believe it only if two sources say the same thing
-    if len(valores) >= 2 and max(valores) / min(valores) < 2.0:
-        return mediana, None
-    return last_known, (
+    precos = (snapshot or {}).get("prices") or {}
+    valores = sorted(precos.values())
+    if len(valores) >= 2 and max(valores) / min(valores) < PRICE_AGREEMENT_RATIO:
+        return lido, None
+    if pending and max(pending / lido, lido / pending) < PRICE_AGREEMENT_RATIO:
+        return lido, None
+
+    return None, (
         f"refused a {razao:,.0f}x price jump reported by "
-        f"{', '.join(precos)} without corroboration ({precos})"
+        f"{', '.join(precos) or 'a single source'} without corroboration ({precos or lido})"
     )
+
+
+def price_seen(con, position, price: float, snapshot: dict | None) -> float:
+    """Record a price that was believed, and return the peak it implies.
+
+    A row in `snapshots` means a number somebody stood behind at that moment -
+    nothing refused is ever written here, and the position carries the time of
+    its last real reading so that a stale number can be shown as stale.
+    """
+    if snapshot:
+        store.record_snapshot(con, position["chain"], position["address"],
+                              dict(snapshot, price_usd=price))
+    pico = max(position["peak_price_usd"] or 0, price)
+    con.execute(
+        "UPDATE paper_positions SET last_price_usd=?, last_price_at_ms=?, peak_price_usd=?,"
+        " pending_price_usd=NULL, price_note=NULL WHERE id=?",
+        (price, store.now_ms(), pico, position["id"]),
+    )
+    con.commit()
+    return pico
+
+
+def price_missed(con, position, refused: float | None, note: str) -> None:
+    """Record a check that produced no price anyone could stand behind.
+
+    The note is what the dashboard shows in place of a fresh number, and
+    `refused` is kept so the next check can recognise the same reading arriving
+    a second time and believe it.
+    """
+    con.execute(
+        "UPDATE paper_positions SET pending_price_usd=?, price_note=? WHERE id=?",
+        (refused, note, position["id"]),
+    )
+    con.commit()
 
 
 def rug_reason(con, position, price: float, snapshot: dict | None) -> str | None:
@@ -327,9 +434,14 @@ def rug_reason(con, position, price: float, snapshot: dict | None) -> str | None
 
 
 def exit_reason(con, position, price: float, peak: float) -> str | None:
-    """Hold until the target, then give back half of the excess. Nothing else.
+    """Stop-loss, time-stop, then EITHER the stop-win or the hold-to-target rule.
 
-    floor = target + (peak_gain - target) x (1 - giveback)
+    The stop-win is a switch, not another layer: above zero it takes the
+    position at that gain and the target/give-back pair is not consulted at all.
+    At zero the stated rule stands - hold with no exit until the target, then
+    give back a share of everything above it:
+
+        floor = target + (peak_gain - target) x (1 - giveback)
     """
     entrada = position["entry_price_usd"]
     if not entrada:
@@ -345,6 +457,16 @@ def exit_reason(con, position, price: float, peak: float) -> str | None:
         horas = (store.now_ms() - position["opened_at_ms"]) / 3_600_000
         if horas > tempo:
             return f"time-stop ({horas:.1f}h)"
+
+    # Above zero this REPLACES the two settings below. Measured against the
+    # price NOW rather than the peak, on purpose: exits are checked once a
+    # cycle, and a peak reached between two checks is not a price anyone could
+    # have sold at.
+    stop_win = settings.get(con, "paper_stop_win_pct")
+    if stop_win > 0:
+        if variacao >= stop_win:
+            return f"stop-win ({variacao:+.0%}, set at +{stop_win:.0%})"
+        return None
 
     alvo = settings.get(con, "paper_target_pct")
     if ganho_pico < alvo:

@@ -95,9 +95,11 @@ def test_a_wild_price_needs_a_second_source_to_be_believed():
 
     ultimo = 0.000031458561
 
-    # one source, absurd jump, no corroboration -> refused
+    # one source, absurd jump, no corroboration -> refused, and refused means
+    # NO price. Handing back the last known number is what froze a position for
+    # hours behind a timestamp that said "just now".
     preco, recusa = paper.believable_price({"prices": {"birdeye": 72.20}}, ultimo)
-    assert preco == ultimo
+    assert preco is None
     assert "without corroboration" in recusa
 
     # two sources agreeing on a big move -> believed, because that is the point
@@ -111,6 +113,32 @@ def test_a_wild_price_needs_a_second_source_to_be_believed():
     preco, recusa = paper.believable_price({"prices": {"dexscreener": ultimo * 1.4}}, ultimo)
     assert abs(preco - ultimo * 1.4) < 1e-12
     assert recusa is None
+
+
+def test_the_same_reading_twice_is_corroboration_too():
+    """A rug is reported by one source, the same number every cycle, forever.
+
+    Measured: a position entered at $0.000248 whose pool was drained to
+    $0.00000000058. Only DexScreener still listed it, so the fall was refused
+    for having no second source - every cycle, for hours - and the position sat
+    at a price that had stopped existing. Two readings minutes apart are not one
+    cached answer, so the second one is believed.
+    """
+    from omega import paper
+
+    ultimo = 0.0002476210260688037
+    caiu = 5.848e-10
+
+    preco, recusa = paper.believable_price({"prices": {"dexscreener": caiu}}, ultimo)
+    assert preco is None and recusa, "the first sight of it is still refused"
+
+    preco, recusa = paper.believable_price({"prices": {"dexscreener": caiu}}, ultimo, pending=caiu)
+    assert preco == caiu
+    assert recusa is None
+
+    # a DIFFERENT wild number is not the same reading arriving again
+    preco, recusa = paper.believable_price({"prices": {"dexscreener": caiu * 1000}}, ultimo, pending=caiu)
+    assert preco is None and recusa
 
 
 def test_four_contracts_sharing_a_name_are_still_four_bets_on_one_story():

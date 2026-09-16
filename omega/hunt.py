@@ -99,6 +99,7 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
     contributed, so a disagreement is visible instead of averaged away.
     """
     juntado: dict = {"sources": []}
+    falhas: list[str] = []
     for fonte in sources:
         if not fonte.serves_snapshot or not fonte.covers(chain):
             continue
@@ -106,9 +107,11 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
             continue  # keep the paid ones for what only they can do
         try:
             dados = fonte.snapshot(chain, address)
-        except SourceError:
+        except SourceError as erro:
+            falhas.append(f"{fonte.name}: {erro}")
             continue
-        except Exception:
+        except Exception as erro:
+            falhas.append(f"{fonte.name}: {type(erro).__name__}")
             continue
         if not dados:
             continue
@@ -120,7 +123,14 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
                 continue
             if juntado.get(chave) in (None, 0, "") and valor not in (None, ""):
                 juntado[chave] = valor
-    return juntado if juntado["sources"] else {}
+    if not juntado["sources"]:
+        # Silence here is what made a dead token indistinguishable from a quiet
+        # one: the caller received {} either way, and an open position simply
+        # stopped moving with nothing anywhere saying why.
+        log(f"  [{chain}] nobody could read {address[:10]}: "
+            f"{'; '.join(falhas) or 'no free source covers this chain'}")
+        return {}
+    return juntado
 
 
 def age_minutes(born_at_ms: int | None) -> float | None:

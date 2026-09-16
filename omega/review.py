@@ -14,6 +14,8 @@ once:
 
 * is it even collecting? (it had stopped for three hours, silently)
 * are these prices current, or from the moment of entry?
+* is there a position nothing can price any more? (one sat unreadable for four
+  hours while the dashboard showed the change it had when it was last alive)
 * is a position down to nothing and still open?
 * are sources refusing, or disagreeing with each other?
 * is the queue starving one chain?
@@ -26,7 +28,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from . import settings, store
+from . import paper, settings, store
 
 CRITICAL, WARNING, NOTE = "critical", "warning", "note"
 
@@ -58,17 +60,32 @@ def still_collecting(con) -> list[Finding]:
 
 
 def prices_are_current(con) -> list[Finding]:
+    """Stale, and WHY stale - two different problems wearing one symptom.
+
+    The age is read from the position, not from the newest snapshot: a refused
+    reading used to be written back as a fresh snapshot, so this check looked at
+    a timestamp of its own making and never found anything wrong.
+    """
+    paper.ensure_schema(con)
     achados = []
-    velhas = []
+    velhas, mudas = [], []
     for p in con.execute("SELECT * FROM paper_positions WHERE closed_at_ms IS NULL"):
-        linha = con.execute(
-            "SELECT MAX(taken_at_ms) m FROM snapshots WHERE chain=? AND address=?",
-            (p["chain"], p["address"]),
-        ).fetchone()
-        idade = _minutes_since(linha["m"] if linha else None)
-        if idade is None or idade > 20:
-            velhas.append(f"{p['symbol'] or p['address'][:10]} ({idade:.0f} min)" if idade else
-                          f"{p['symbol'] or p['address'][:10]} (never priced)")
+        nome = p["symbol"] or p["address"][:10]
+        idade = _minutes_since(p["last_price_at_ms"])
+        if idade is None:
+            mudas.append(f"{nome} (never priced)")
+        elif idade > 60:
+            mudas.append(f"{nome} ({idade / 60:.1f} h)")
+        elif idade > 20:
+            velhas.append(f"{nome} ({idade:.0f} min)")
+    if mudas:
+        achados.append(Finding(
+            CRITICAL, f"{len(mudas)} position(s) nobody can price any more",
+            "no free source has answered for " + ", ".join(mudas[:6]) +
+            ". A pool that stopped being listed is usually a pool that was pulled - and the exit "
+            "rule cannot fire on a price that never arrives, so these sit open at whatever they "
+            "were worth when they were last readable.",
+        ))
     if velhas:
         achados.append(Finding(
             WARNING, "Positions are showing stale prices",
@@ -79,20 +96,22 @@ def prices_are_current(con) -> list[Finding]:
 
 def positions_at_zero(con) -> list[Finding]:
     """A position down to nothing and still open - the hole that was written about."""
+    paper.ensure_schema(con)
     achados = []
     for p in con.execute("SELECT * FROM paper_positions WHERE closed_at_ms IS NULL"):
         linha = con.execute(
-            "SELECT json_extract(payload,'$.price_usd') preco, json_extract(payload,'$.liquidity_usd') liq"
+            "SELECT json_extract(payload,'$.liquidity_usd') liq"
             " FROM snapshots WHERE chain=? AND address=? ORDER BY taken_at_ms DESC LIMIT 1",
             (p["chain"], p["address"]),
         ).fetchone()
-        if not linha or not linha["preco"] or not p["entry_price_usd"]:
+        if not p["last_price_usd"] or not p["entry_price_usd"]:
             continue
-        variacao = linha["preco"] / p["entry_price_usd"] - 1
+        variacao = p["last_price_usd"] / p["entry_price_usd"] - 1
         if variacao <= -0.9:
             achados.append(Finding(
                 CRITICAL, f"{p['symbol'] or p['address'][:10]} is down {variacao:.0%} and still open",
-                f"liquidity ${linha['liq'] or 0:,.0f}. The hold-to-target rule cannot close this - "
+                f"liquidity ${(linha['liq'] if linha else 0) or 0:,.0f}. The hold-to-target rule "
+                f"cannot close this - "
                 f"the target was never going to arrive. Check the rug exit is on.",
             ))
     return achados
