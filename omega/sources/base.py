@@ -14,7 +14,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from ..budget import Budget
-from ..errors import NotSupported, RateLimited
+from ..errors import NotSupported, OutOfQuota, RateLimited, SourceError
 from ..vitals import Candle
 
 UA = "MemeOmega/1.0 (launch research)"
@@ -39,6 +39,31 @@ class Launch:
     @property
     def key(self):
         return (self.chain, self.address.lower())
+
+
+#: Words a provider uses when the answer is "you have spent your allowance".
+#: Birdeye says it with **HTTP 400** and the body "Compute units usage limit
+#: exceeded" - a status code that reads as "your request was malformed". Left
+#: as a plain HTTPError it was logged as `HTTPError` for hours while every
+#: measurement on three chains came back empty, which is the exact shape of
+#: [[Rate limiting looks like an empty answer]]: a refusal wearing another name.
+QUOTA_WORDS = ("compute unit", "usage limit", "quota", "credit", "plan limit", "exceeded")
+RATE_WORDS = ("rate limit", "too many request", "throttl")
+
+
+def _refusal(nome: str, erro: urllib.error.HTTPError) -> SourceError:
+    """Name the refusal by what the provider SAID, not only by its status code."""
+    try:
+        corpo = erro.read().decode("utf-8", "replace")[:400]
+    except Exception:
+        corpo = ""
+    dito = corpo.lower()
+    recado = corpo.strip() or f"HTTP {erro.code}"
+    if any(p in dito for p in QUOTA_WORDS):
+        return OutOfQuota(f"{nome}: {recado}")
+    if erro.code in (429, 503) or any(p in dito for p in RATE_WORDS):
+        return RateLimited(f"{nome} refused with HTTP {erro.code}: {recado}")
+    return erro
 
 
 class Source:
@@ -79,9 +104,7 @@ class Source:
             with urllib.request.urlopen(req, timeout=40) as resposta:
                 return json.loads(resposta.read().decode("utf-8"))
         except urllib.error.HTTPError as erro:
-            if erro.code in (429, 503):
-                raise RateLimited(f"{self.name} refused with HTTP {erro.code}") from erro
-            raise
+            raise _refusal(self.name, erro) from erro
 
     def _post(self, url: str, body: dict, headers: dict = None, credits: int = 1) -> dict:
         cabecalhos = {"User-Agent": UA, "Content-Type": "application/json"}
@@ -92,6 +115,4 @@ class Source:
             with urllib.request.urlopen(req, timeout=45) as resposta:
                 return json.loads(resposta.read().decode("utf-8"))
         except urllib.error.HTTPError as erro:
-            if erro.code in (429, 503):
-                raise RateLimited(f"{self.name} refused with HTTP {erro.code}") from erro
-            raise
+            raise _refusal(self.name, erro) from erro
