@@ -118,37 +118,106 @@ def positions_at_zero(con) -> list[Finding]:
 
 
 def sources_are_answering(con) -> list[Finding]:
-    achados = []
-    total = con.execute("SELECT COUNT(*) c FROM vitals WHERE taken_at_ms > ?",
-                        (store.now_ms() - 3_600_000,)).fetchone()["c"]
+    """Half the portraits failing is a number. WHICH source refused is an action.
+
+    "usually a rate limit, occasionally a source that stopped answering" was
+    true and useless: it took opening the database to find that Birdeye had run
+    out of compute units, that Codex was paced out of 188 attempts, and that one
+    keyless source was carrying every measurement that worked. The reasons are
+    already stored on every failed row. This reads them.
+    """
+    corte = store.now_ms() - 3_600_000
+    total = con.execute("SELECT COUNT(*) c FROM vitals WHERE taken_at_ms > ?", (corte,)).fetchone()["c"]
     sem_dado = con.execute("SELECT COUNT(*) c FROM vitals WHERE no_data=1 AND taken_at_ms > ?",
-                           (store.now_ms() - 3_600_000,)).fetchone()["c"]
-    if total and sem_dado / total > 0.5:
+                           (corte,)).fetchone()["c"]
+    if not total or sem_dado / total <= 0.5:
+        return []
+
+    recusas: dict[str, tuple[int, str]] = {}
+    for linha in con.execute("SELECT reason FROM vitals WHERE no_data=1 AND taken_at_ms > ?", (corte,)):
+        for parte in (linha["reason"] or "").split("; "):
+            nome, _, dito = parte.partition(":")
+            nome = nome.strip()
+            if not nome:
+                continue
+            vezes, primeiro = recusas.get(nome, (0, ""))
+            recusas[nome] = (vezes + 1, primeiro or _resumo(dito))
+    culpa = ", ".join(f"{nome} ({vezes}x) - {dito}"
+                      for nome, (vezes, dito) in sorted(recusas.items(), key=lambda i: -i[1][0]))
+
+    servindo = con.execute(
+        "SELECT source, COUNT(*) n FROM vitals WHERE no_data=0 AND taken_at_ms > ? GROUP BY source"
+        " ORDER BY n DESC", (corte,),
+    ).fetchall()
+    quem = ", ".join(f"{l['source']} ({l['n']}x)" for l in servindo) or "nobody"
+
+    achados = [Finding(
+        WARNING, f"{sem_dado} of {total} measurements failed in the last hour",
+        f"refused by: {culpa}. Still answering: {quem}.",
+    )]
+    if len(servindo) == 1:
         achados.append(Finding(
-            WARNING, "More than half the measurements failed in the last hour",
-            f"{sem_dado} of {total} came back unreadable - usually a rate limit, occasionally a "
-            f"source that stopped answering for a whole chain.",
+            CRITICAL, f"Every portrait now depends on {servindo[0]['source']}",
+            "one keyless source is carrying the whole measurement. It is not a spare - when it "
+            "rate-limits, the first minutes of every launch go unmeasured and the study stops "
+            "collecting without stopping.",
         ))
     return achados
 
 
+def _resumo(dito: str) -> str:
+    """The provider's own sentence, short enough to sit in a line."""
+    limpo = " ".join(dito.split())
+    return (limpo[:70] + "...") if len(limpo) > 70 else (limpo or "no reason recorded")
+
+
 def chains_are_shared(con) -> list[Finding]:
-    """One chain taking every measurement slot is a queue problem, not coverage."""
+    """One chain taking everything is either a queue problem or a coverage one.
+
+    They look identical from the outside and the fix is opposite, so the check
+    has to tell them apart: it compares what was ATTEMPTED per chain - which is
+    what the queue decides - before looking at what succeeded, which is what the
+    sources decide. Blaming the queue for a source that does not cover a chain
+    sends the next person to read the right code for the wrong reason.
+    """
     corte = store.now_ms() - 3_600_000
-    linhas = con.execute(
+    esperadas = len(settings.chains(con))
+    if esperadas < 2:
+        return []
+
+    tentadas = con.execute(
+        "SELECT chain, COUNT(*) n FROM vitals WHERE taken_at_ms > ? GROUP BY chain", (corte,)
+    ).fetchall()
+    if not tentadas:
+        return []
+    total_t = sum(l["n"] for l in tentadas)
+    maior_t = max(tentadas, key=lambda l: l["n"])
+    if maior_t["n"] / total_t > 0.85:
+        return [Finding(
+            WARNING, f"{maior_t['chain']} took {maior_t['n'] / total_t:.0%} of the measurement slots",
+            "with several chains configured, one taking nearly all the attempts means the queue is "
+            "ordered globally instead of per chain.",
+        )]
+
+    conseguidas = con.execute(
         "SELECT chain, COUNT(*) n FROM vitals WHERE no_data=0 AND taken_at_ms > ? GROUP BY chain",
         (corte,),
     ).fetchall()
-    if len(linhas) < 2:
+    total_c = sum(l["n"] for l in conseguidas)
+    if not total_c:
         return []
-    total = sum(l["n"] for l in linhas)
-    maior = max(linhas, key=lambda l: l["n"])
-    esperadas = len(settings.chains(con))
-    if esperadas > 1 and maior["n"] / total > 0.85:
+    maior_c = max(conseguidas, key=lambda l: l["n"])
+    if maior_c["n"] / total_c > 0.85:
+        mudas = sorted(l["chain"] for l in tentadas
+                       if l["chain"] != maior_c["chain"]
+                       and not any(c["chain"] == l["chain"] for c in conseguidas))
         return [Finding(
-            WARNING, f"{maior['chain']} took {maior['n'] / total:.0%} of the measurements",
-            "with several chains configured, one taking nearly all the slots usually means the "
-            "queue is ordered globally instead of per chain.",
+            WARNING, f"Only {maior_c['chain']} is actually being measured",
+            f"the queue is fair - every chain got its share of attempts - but {maior_c['n']} of "
+            f"{total_c} portraits that worked came from {maior_c['chain']}. "
+            + (f"Nothing at all was measured on {', '.join(mudas)}. " if mudas else "")
+            + "This is coverage, not ordering: the sources that serve candles there are refusing "
+              "or do not reach those chains.",
         )]
     return []
 

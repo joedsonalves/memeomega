@@ -40,6 +40,8 @@ class Budget:
     paced: bool = True
     _spent: dict = field(default_factory=dict)
     _last_call: float = 0.0
+    _until: float = 0.0
+    _why: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def _month(self) -> str:
@@ -68,9 +70,34 @@ class Budget:
             return 0.0
         return max(0.0, self.seconds_between_calls - (time.monotonic() - self._last_call))
 
+    def stand_down(self, seconds: float, why: str) -> None:
+        """Stop asking a source that has just said no. Locally, for a while.
+
+        Birdeye ran out of compute units and answered HTTP 400 to every call.
+        The loop asked it again for each of the next 187 launches - one network
+        round trip and two seconds of pacing each, an hour long, to be told the
+        same thing every time. A refusal is information: the source is out, and
+        it will still be out one second later.
+
+        Kept deliberately short-sighted: this is a pause, not a verdict. When it
+        expires the source is asked again, because a quota window reopens and a
+        rate limit passes, and a source written off permanently is a source that
+        never comes back.
+        """
+        with self._lock:
+            self._until = max(self._until, time.monotonic() + seconds)
+            self._why = why
+
+    def standing_down_for(self) -> float:
+        """Seconds left before this source may be asked again. Zero means now."""
+        return max(0.0, self._until - time.monotonic())
+
     def spend(self, credits: int = 1) -> None:
         """Charge before calling. Refuses early instead of sleeping on a metered source."""
         with self._lock:
+            falta_pausa = self._until - time.monotonic()
+            if falta_pausa > 0:
+                raise Paced(f"{self.name}: standing down for {falta_pausa / 60:.1f} min ({self._why})")
             if self.monthly_credits is not None and self.spent + credits > self.monthly_credits:
                 raise OutOfQuota(f"{self.name}: monthly budget of {self.monthly_credits} credits is spent")
             if self.seconds_between_calls:
@@ -118,4 +145,6 @@ class Budget:
             "requests_per_minute": self.requests_per_minute,
             "seconds_between_calls": round(self.seconds_between_calls, 1),
             "next_call_in": round(self.next_call_in(), 1),
+            "standing_down_for": round(self.standing_down_for(), 1),
+            "standing_down_why": self._why if self.standing_down_for() else "",
         }

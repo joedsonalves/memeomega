@@ -124,3 +124,55 @@ def test_the_month_survives_a_restart():
     # and saving again must not shrink the total back down
     store.save_usage(con, [depois.report()])
     assert con.execute("SELECT calls FROM api_usage WHERE source='codex'").fetchone()["calls"] == 10
+
+
+def test_a_source_that_refused_is_not_asked_again_for_every_launch():
+    """187 round trips in an hour to be told the same thing 187 times.
+
+    Birdeye ran out of compute units. Each of the next launches paid a network
+    call plus two seconds of pacing to hear it again, and those two seconds came
+    out of the only source that was still answering.
+    """
+    from omega.budget import Budget
+    from omega.errors import Paced
+    from omega.sources import base
+
+    class Falsa:
+        name = "birdeye"
+
+        def __init__(self):
+            self.budget = Budget("birdeye", requests_per_minute=30)
+
+    fonte = Falsa()
+    fonte.budget.spend()            # the call that was actually made
+    assert fonte.budget.spent == 1
+
+    base._stand_down(fonte, base.OutOfQuota("birdeye: Compute units usage limit exceeded"))
+
+    # refunded, because nothing was served
+    assert fonte.budget.spent == 0
+    # and refused locally now, without sleeping and without a round trip
+    assert fonte.budget.standing_down_for() > 60
+    try:
+        fonte.budget.spend()
+    except Paced as recusa:
+        assert "compute units" in str(recusa).lower(), "it must say why it is standing down"
+    else:
+        raise AssertionError("a source that just refused must not be asked again")
+
+
+def test_standing_down_is_a_pause_and_not_a_verdict():
+    """A quota window reopens and a rate limit passes.
+
+    A source written off permanently is a source that never comes back, and this
+    project has five of them precisely so that one refusing is survivable.
+    """
+    from omega.budget import Budget
+
+    gasto = Budget("geckoterminal", requests_per_minute=30)
+    gasto.stand_down(0.05, "HTTP 429")
+    assert gasto.standing_down_for() > 0
+    time.sleep(0.06)
+    assert gasto.standing_down_for() == 0
+    gasto.spend()   # asked again, as it must be
+    assert gasto.spent == 1
