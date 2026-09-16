@@ -417,3 +417,29 @@ def test_a_launch_nobody_can_resolve_does_not_hold_up_the_queue():
     voltaram = store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)
     assert [l["symbol"] for l in voltaram] == ["T0", "T1", "T2"]
     assert con.execute("SELECT tries FROM outcome_misses WHERE address='0x0'").fetchone()[0] == 1
+
+
+def test_the_exit_is_charged_the_friction_the_pool_implies():
+    """The entry always used real liquidity. The exit passed None and paid 5%.
+
+    Measured on the closed trades: three-to-five-dollar orders against pools of
+    twenty to ninety thousand, where the impact is 0.001% to 0.004%. Charged
+    five percent - a thousand times over - and $8.93 came off $169.61 of exits
+    on a hundred-dollar bankroll. The one number this project exists to produce
+    was being reduced by a placeholder.
+    """
+    con = _con()
+    posicao = _posicao(con, entry=1.0)   # 1000 units
+
+    fundo = paper.close(con, posicao, 1.0, "test", {"liquidity_usd": 50_000.0})
+
+    posicao2 = _posicao(con, entry=1.0)
+    con.execute("UPDATE paper_positions SET id = 2 WHERE rowid = last_insert_rowid()")
+    cego = paper.close(con, con.execute("SELECT * FROM paper_positions WHERE closed_at_ms IS NULL"
+                                        " LIMIT 1").fetchone(), 1.0, "test", None)
+
+    assert fundo["received_usd"] > cego["received_usd"], \
+        "a deep pool must not be charged like an unknown one"
+    # $1,000 of stock into a $50,000 pool is 1% of impact, not 5%
+    assert 0.98 < fundo["received_usd"] / 1000 < 0.995
+    assert cego["received_usd"] / 1000 < 0.95, "unknown liquidity still assumes the worst"
