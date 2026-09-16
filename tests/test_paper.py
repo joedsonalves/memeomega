@@ -336,3 +336,38 @@ def test_a_deposit_is_not_a_profit():
     assert depois["started_usd"] == antes["started_usd"] + 9900.0
     lucro = (depois["cash_usd"] + depois["cost_in_positions_usd"]) - depois["started_usd"]
     assert abs(lucro) < 1e-9, "a deposit must leave the profit exactly where it was"
+
+
+def test_an_empty_wallet_is_reported_and_a_refilled_one_is_not_alarming():
+    """Out of cash looks exactly like a night when nothing qualified.
+
+    One is the filters working; the other is a study that has stopped
+    collecting while still writing rows. And a refusal from an hour ago with
+    money in the wallet now is history - a warning that does not look at the
+    present is noise, and noise is how the real ones stop being read.
+    """
+    from omega import review
+
+    con = _con()
+    cfg.set(con, "paper_stake_usd", "4")
+    con.execute("INSERT INTO paper_skips (chain,address,at_ms,reason,detail)"
+                " VALUES ('bnb','0xa',?,'out of cash','{}')", (store.now_ms(),))
+    con.execute("UPDATE paper_wallet SET cash_usd = 0")
+    con.commit()
+
+    achados = review.the_money_ran_out(con)
+    assert achados and achados[0].level == review.CRITICAL
+    assert "ran out of money" in achados[0].title
+    assert "fund_paper" in achados[0].detail, "say how to fix it, in the place that reports it"
+
+    con.execute("UPDATE paper_wallet SET cash_usd = 10000")
+    con.commit()
+    depois = review.the_money_ran_out(con)
+    assert depois and depois[0].level == review.NOTE, "funded is not a crisis"
+
+    # and a wallet that is merely thin warns without shouting
+    con.execute("DELETE FROM paper_skips")
+    con.execute("UPDATE paper_wallet SET cash_usd = 9")
+    con.commit()
+    magra = review.the_money_ran_out(con)
+    assert magra and magra[0].level == review.WARNING
