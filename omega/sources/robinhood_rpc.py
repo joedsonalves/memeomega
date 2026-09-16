@@ -71,6 +71,13 @@ MINUTE = 60_000
 #: minute and carried 2,078 swaps across 360 pools in one 0.71s request - the
 #: whole chain's trading, for the price of a single call.
 FEED_BLOCKS = 600
+#: One query per minute is what makes a bucket exact, and it is also what makes
+#: a long window ruinous: the outcome resolver asks for TWENTY-FOUR HOURS, which
+#: through here would be 1,440 minute-queries plus their block searches - some
+#: four thousand calls for one token, against a public endpoint, five tokens a
+#: cycle. This source is a first-minutes instrument and now says so out loud
+#: instead of trying and taking all night.
+MAX_WINDOW_MINUTES = 40
 #: A pool's decimals never change; what the quote token is WORTH does, slowly.
 #: Re-asked at most this often.
 REFERENCE_TTL_MS = 5 * MINUTE
@@ -303,6 +310,11 @@ class RobinhoodRPC(Source):
             raise NotSupported(f"{self.name} only reads Robinhood Chain")
         if not pool or len(pool) != 66:
             raise NotSupported(f"{self.name} needs a V4 poolId (32 bytes), got {pool!r}")
+        minutos = (to_ms - from_ms) / MINUTE
+        if minutos > MAX_WINDOW_MINUTES:
+            raise NotSupported(
+                f"{self.name} reads one minute per query: {minutos:.0f} minutes would be "
+                f"{minutos:.0f} queries. It serves the first minutes, not a day.")
 
         referencia = self._reference(pool)
         ultimo = self._block_number()
