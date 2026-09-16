@@ -269,3 +269,47 @@ def test_the_fast_pass_updates_the_position_without_burying_the_record():
     paper.price_seen(con, depois, 1.6, leitura)
     assert con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 1, \
         "the cycle still writes one"
+
+
+def test_two_readings_of_one_token_stay_two():
+    """Averaging them would throw away the only thing that settles a wild move.
+
+    `believable_price` believes a violent move when two sources say it in the
+    same instant. Merging the chain's price into DexScreener's by overwriting
+    would leave one number and one source, and the move would be refused for a
+    cycle - exactly when it matters most.
+    """
+    from omega.runner import merge_reading
+
+    dex = {"sources": ["dexscreener"], "prices": {"dexscreener": 1.0}, "price_usd": 1.0,
+           "liquidity_usd": 9000.0, "buys_5m": 12, "sells_5m": 4}
+    rede = {"sources": ["robinhood-rpc"], "prices": {"robinhood-rpc": 1.04},
+            "price_usd": 1.04, "swaps_1m": 9}
+
+    junto = merge_reading(dex, rede)
+    assert junto["prices"] == {"dexscreener": 1.0, "robinhood-rpc": 1.04}
+    assert junto["sources"] == ["dexscreener", "robinhood-rpc"]
+    assert junto["price_usd"] == 1.04, "the chain is the fresher of the two"
+    assert junto["liquidity_usd"] == 9000.0, "and what only DexScreener knows survives"
+
+    # either one alone is still a reading
+    assert merge_reading(dex, {}) == dex
+    assert merge_reading({}, rede)["price_usd"] == 1.04
+    assert merge_reading({}, {}) == {}
+
+
+def test_a_violent_move_confirmed_by_the_chain_is_believed_at_once():
+    """The whole reason the two readings are kept apart."""
+    from omega.runner import merge_reading
+
+    ultimo = 0.0002
+    caiu = 5.8e-10
+    dex = {"sources": ["dexscreener"], "prices": {"dexscreener": caiu}, "price_usd": caiu}
+
+    sozinho, recusa = paper.believable_price(dex, ultimo)
+    assert sozinho is None and recusa, "one source is not enough, as before"
+
+    rede = {"sources": ["robinhood-rpc"], "prices": {"robinhood-rpc": caiu * 1.02},
+            "price_usd": caiu * 1.02}
+    preco, recusa = paper.believable_price(merge_reading(dex, rede), ultimo)
+    assert preco is not None and recusa is None, "two sources in the same instant settle it"

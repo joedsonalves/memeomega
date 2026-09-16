@@ -18,6 +18,7 @@ import traceback
 from datetime import datetime, timezone
 
 from . import config, hunt, outcome, paper, safety, settings, store
+from .errors import SourceError
 from .registry import build_sources
 
 # Only tokens younger than this get a portrait - after it, the window the
@@ -158,6 +159,71 @@ def cycle(sources, con) -> dict:
     return resumo
 
 
+def chain_prices(sources, con, fila, lote: dict | None = None) -> dict:
+    """The Robinhood positions, priced from the chain, in one request for all.
+
+    DexScreener is a minute behind the chain - measured, watching its number
+    climb towards one already read from the logs - and a minute is a long time
+    in the only window this project cares about. Where the pool is known, the
+    chain answers first and DexScreener stays as the second opinion, which is
+    also what turns a violent move into a corroborated one instead of a refused
+    one.
+    """
+    fonte = next((f for f in sources if f.name == "robinhood-rpc"), None)
+    if fonte is None:
+        return {}
+    pools = {}
+    for posicao in fila:
+        if posicao["chain"] != "robinhood":
+            continue
+        chave = (posicao["chain"], posicao["address"])
+        linha = con.execute("SELECT pool FROM launches WHERE chain=? AND address=?", chave).fetchone()
+        pool = linha["pool"] if linha else None
+        if not pool:
+            # The batch already carries it: DexScreener names the pool in every
+            # answer, and a position bought before that was kept would otherwise
+            # never be reachable from the chain at all.
+            pool = ((lote or {}).get(chave) or {}).get("pool")
+            if pool:
+                store.remember_pool(con, posicao["chain"], posicao["address"], pool)
+        if pool:
+            pools[pool.lower()] = chave
+    if not pools:
+        return {}
+    try:
+        lidos = fonte.prices(list(pools))
+    except SourceError as erro:
+        log(f"  [{fonte.name}] the chain feed is unavailable: {erro}")
+        return {}
+    return {
+        pools[pool]: {
+            "sources": [fonte.name],
+            "prices": {fonte.name: dados["price_usd"]},
+            "price_usd": dados["price_usd"],
+            "swaps_1m": dados["swaps"],
+        }
+        for pool, dados in lidos.items() if pool in pools
+    }
+
+
+def merge_reading(lote: dict, cadeia: dict) -> dict:
+    """Two readings of one token, kept as two - never averaged into one number.
+
+    `prices` carrying both is what lets a wild move be believed on the spot
+    instead of waiting a cycle for the same number to arrive twice.
+    """
+    if not cadeia:
+        return lote or {}
+    if not lote:
+        return dict(cadeia)
+    juntado = dict(lote)
+    juntado["prices"] = dict(lote.get("prices") or {}, **cadeia["prices"])
+    juntado["sources"] = sorted(set((lote.get("sources") or []) + cadeia["sources"]))
+    juntado["price_usd"] = cadeia["price_usd"]
+    juntado["swaps_1m"] = cadeia.get("swaps_1m")
+    return juntado
+
+
 def check_paper_exits(sources, con, rapido: bool = False) -> int:
     """Price every open position and apply the exit rule.
 
@@ -191,9 +257,11 @@ def check_paper_exits(sources, con, rapido: bool = False) -> int:
     # asked only about the positions this cannot settle on its own - which is
     # exactly when a second opinion is worth two seconds of waiting.
     lote = hunt.quick_prices(sources, fila, log=log)
+    cadeia = chain_prices(sources, con, fila, lote)
     for posicao in fila:
         nome = posicao["symbol"] or posicao["address"][:10]
-        instantaneo = lote.get((posicao["chain"], posicao["address"])) or {}
+        chave = (posicao["chain"], posicao["address"])
+        instantaneo = merge_reading(lote.get(chave), cadeia.get(chave))
         # The reference is the last price that was BELIEVED, never the peak. A
         # position that multiplied and came back down sits a long way from its
         # own peak, so measuring against the peak made every later reading look
