@@ -162,9 +162,18 @@ def check_paper_exits(sources, con) -> int:
         return 0
     paper.ensure_schema(con)
     fechadas = 0
-    for posicao in paper.open_positions(con):
+    # Perishability again, the same rule the cycle itself is ordered by: the
+    # position with the most to lose is priced first, because this walk takes
+    # minutes and a gain is the only thing in the list that can evaporate
+    # during it.
+    fila = paper.exit_queue(con)
+    # One request per chain prices the whole list. The paced sources are then
+    # asked only about the positions this cannot settle on its own - which is
+    # exactly when a second opinion is worth two seconds of waiting.
+    lote = hunt.quick_prices(sources, fila, log=log)
+    for posicao in fila:
         nome = posicao["symbol"] or posicao["address"][:10]
-        instantaneo = hunt.cross_check(sources, posicao["chain"], posicao["address"], log=log)
+        instantaneo = lote.get((posicao["chain"], posicao["address"])) or {}
         # The reference is the last price that was BELIEVED, never the peak. A
         # position that multiplied and came back down sits a long way from its
         # own peak, so measuring against the peak made every later reading look
@@ -172,6 +181,9 @@ def check_paper_exits(sources, con) -> int:
         # spent hours refusing the same 423,429x fall that had simply happened.
         referencia = posicao["last_price_usd"] or posicao["entry_price_usd"]
         preco, recusa = paper.believable_price(instantaneo, referencia, posicao["pending_price_usd"])
+        if preco is None:
+            instantaneo = hunt.cross_check(sources, posicao["chain"], posicao["address"], log=log) or instantaneo
+            preco, recusa = paper.believable_price(instantaneo, referencia, posicao["pending_price_usd"])
         if preco is None:
             nota = recusa or ("no free source answered" if not instantaneo else
                               f"{', '.join(instantaneo.get('sources') or ['a source'])} answered with no price")

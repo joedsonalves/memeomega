@@ -51,6 +51,7 @@ Each one produced a plausible number instead of an error:
 - [[traps/A monthly allowance is a rate]]
 - [[traps/Rate limiting looks like an empty answer]]
 - [[traps/A refused price is not a price]]
+- [[traps/A protection that is off looks like one that is on]]
 
 ## Where the rest lives
 

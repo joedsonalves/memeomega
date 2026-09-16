@@ -108,8 +108,10 @@ DEFINITIONS: list[Setting] = [
             "Liquidity under this, or a price at less than 1% of entry with nobody buying, is read "
             "as the pool being pulled rather than as a price move.", "Exit"),
     Setting("paper_stop_loss_pct", "pct", config.PAPER_STOP_LOSS_PCT, "Stop-loss (%)",
-            "0 is off, which is the rule as stated. Know what that means: since the target is "
-            "almost never reached, a position with no stop and no time-stop has no exit at all.", "Exit"),
+            "Typed as a FALL: 10 and -10 both close the position at -10%. 0 is off, which is the "
+            "rule as stated - and since the target is almost never reached, a position with no "
+            "stop and no time-stop has no exit at all. Unlike the stop-win, this one stays in "
+            "force whatever else is set.", "Exit"),
     Setting("paper_time_stop_hours", "float", config.PAPER_TIME_STOP_HOURS, "Time-stop (hours)",
             "0 is off. The median Pons V2 launch trades for 1.4 hours and then stops existing.", "Exit"),
 
