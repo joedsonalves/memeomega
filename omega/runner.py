@@ -158,7 +158,7 @@ def cycle(sources, con) -> dict:
     return resumo
 
 
-def check_paper_exits(sources, con) -> int:
+def check_paper_exits(sources, con, rapido: bool = False) -> int:
     """Price every open position and apply the exit rule.
 
     Prices come from the FREE sources only. Spending a metered credit to
@@ -170,6 +170,13 @@ def check_paper_exits(sources, con) -> int:
     showing the change it had when it was last readable: nothing in the log,
     a fresh-looking timestamp on the dashboard, and the exit rule never even
     consulted, because the loop gave up before reaching it.
+
+    `rapido` is the pass that runs between cycles, every few seconds, on the
+    keyless batch alone: it does not escalate to the paced sources, does not
+    write a research row, and says nothing unless it sells something. The point
+    of it is that a stop-win checked once every two minutes is a stop-win
+    measured in luck - the first three that fired were set at +30% and closed at
+    +68%, +54% and +38%, which is the sampling interval and not the rule.
     """
     if not settings.get(con, "paper_trading"):
         return 0
@@ -194,16 +201,20 @@ def check_paper_exits(sources, con) -> int:
         # spent hours refusing the same 423,429x fall that had simply happened.
         referencia = posicao["last_price_usd"] or posicao["entry_price_usd"]
         preco, recusa = paper.believable_price(instantaneo, referencia, posicao["pending_price_usd"])
-        if preco is None:
+        if preco is None and not rapido:
+            # A wild or missing reading is worth a second opinion - but not
+            # every five seconds, and not from the sources that charge for it.
             instantaneo = hunt.cross_check(sources, posicao["chain"], posicao["address"], log=log) or instantaneo
             preco, recusa = paper.believable_price(instantaneo, referencia, posicao["pending_price_usd"])
         if preco is None:
+            if rapido:
+                continue
             nota = recusa or ("no free source answered" if not instantaneo else
                               f"{', '.join(instantaneo.get('sources') or ['a source'])} answered with no price")
             paper.price_missed(con, posicao, paper.reading(instantaneo), nota)
             log(f"  {nome}: {nota}")
             continue
-        pico = paper.price_seen(con, posicao, preco, instantaneo)
+        pico = paper.price_seen(con, posicao, preco, instantaneo, record=not rapido)
         motivo = paper.rug_reason(con, posicao, preco, instantaneo) or paper.exit_reason(con, posicao, preco, pico)
         if not motivo:
             continue
@@ -211,6 +222,37 @@ def check_paper_exits(sources, con) -> int:
         fechadas += 1
         log(f"  SOLD {nome:<12} {motivo} -> pnl ${resultado['pnl_usd']:+.2f}")
     return fechadas
+
+
+def watch(sources, con, ate: float) -> None:
+    """Re-price the open positions every few seconds until the next cycle.
+
+    The full cycle is slow because measuring a newborn launch is slow, and an
+    open position should not have to wait behind it. This costs one keyless
+    request per chain that holds something - 14 positions priced in 0.44s -
+    so it can run at seconds instead of minutes without a key or a quota.
+
+    It stops at the appointed time rather than running alongside the cycle: one
+    loop, one connection, no threads. The honest consequence is that exits pause
+    while a cycle is measuring, so the worst gap is this interval plus a cycle.
+    """
+    while True:
+        intervalo = settings.get(con, "watch_seconds")
+        falta = ate - time.monotonic()
+        if falta <= 0:
+            return
+        if intervalo <= 0:
+            time.sleep(falta)
+            return
+        time.sleep(min(intervalo, falta))
+        if time.monotonic() >= ate:
+            return
+        try:
+            check_paper_exits(sources, con, rapido=True)
+        except KeyboardInterrupt:
+            raise
+        except Exception as erro:
+            log(f"watch failed: {type(erro).__name__}: {erro}")
 
 
 def main() -> None:
@@ -250,7 +292,8 @@ def main() -> None:
             return
         # read at the moment of use: changing it in the dashboard takes effect
         # on the next cycle, without a restart
-        time.sleep(args.seconds or settings.get(con, "cycle_seconds"))
+        espera_ate = time.monotonic() + (args.seconds or settings.get(con, "cycle_seconds"))
+        watch(sources, con, espera_ate)
 
 
 if __name__ == "__main__":
