@@ -137,19 +137,15 @@ def cycle(sources, con) -> dict:
         )
 
     # the half that can wait: what became of the launches measured yesterday
-    maduros = con.execute(
-        "SELECT l.* FROM launches l WHERE l.born_at_ms <= ?"
-        " AND NOT EXISTS (SELECT 1 FROM outcomes o WHERE o.chain=l.chain AND o.address=l.address)"
-        " AND EXISTS (SELECT 1 FROM vitals v WHERE v.chain=l.chain AND v.address=l.address AND v.no_data=0)"
-        " ORDER BY l.born_at_ms LIMIT 5",
-        (store.now_ms() - int(outcome.MATURE_AFTER_HOURS * 3_600_000),),
-    ).fetchall()
+    maduros = store.pending_outcomes(
+        con, store.now_ms() - int(outcome.MATURE_AFTER_HOURS * 3_600_000))
     for linha in maduros:
         r = outcome.resolve(sources, linha["chain"], linha["address"], linha["born_at_ms"], pool=linha["pool"])
         if not r.get("source"):
             # An empty dict used to mean both "nothing to say" and "nobody could
             # be asked", and the second one was invisible: the same five
             # launches were retried every cycle, forever, in silence.
+            store.record_outcome_miss(con, linha["chain"], linha["address"], r.get("reason"))
             log(f"  outcome {linha['symbol'] or linha['address'][:10]:<12} unresolved: {r.get('reason')}")
             continue
         store.record_outcome(con, linha["chain"], linha["address"], r.get("peak_multiple"),
