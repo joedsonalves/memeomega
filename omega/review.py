@@ -13,6 +13,7 @@ numbers are shown. Each one answers a question somebody had to ask out loud
 once:
 
 * is it even collecting? (it had stopped for three hours, silently)
+* are the birth timestamps believable? (an alarm written and never once run)
 * can it still buy? (the wallet hit exactly zero and the dashboard looked calm)
 * are these prices current, or from the moment of entry?
 * is there a position nothing can price any more? (one sat unreadable for four
@@ -243,6 +244,29 @@ def entries_are_possible(con) -> list[Finding]:
     return []
 
 
+def births_are_believable(con) -> list[Finding]:
+    """Launches claiming to be born in the future - written long ago, never run.
+
+    `store.suspicious_births` has existed since the timezone trap was found and
+    nothing has ever called it. It is the exact failure this project keeps a
+    rule about: writing the warning is not checking whether it is happening.
+
+    A future birth is not harmless. The measurement window starts there, so the
+    portrait describes minutes that have not happened; the queue filters on
+    `born_at_ms BETWEEN`, so the launch is never measured at all and simply sits
+    there being counted as discovered.
+    """
+    quantos = store.suspicious_births(con)
+    if not quantos:
+        return []
+    return [Finding(
+        CRITICAL, f"{quantos} launch(es) claim to be born in the future",
+        "a provider is reporting a timestamp without a timezone and it is being read as local "
+        "time. Those launches can never be measured - the queue looks for births in the past - "
+        "and any portrait taken of one describes minutes that have not happened yet.",
+    )]
+
+
 def the_money_ran_out(con) -> list[Finding]:
     """A wallet at zero looks exactly like a night when nothing qualified.
 
@@ -289,8 +313,9 @@ def the_money_ran_out(con) -> list[Finding]:
 
 def run(con) -> list[Finding]:
     achados: list[Finding] = []
-    for verificacao in (still_collecting, the_money_ran_out, prices_are_current, positions_at_zero,
-                        sources_are_answering, chains_are_shared, entries_are_possible):
+    for verificacao in (still_collecting, births_are_believable, the_money_ran_out,
+                        prices_are_current, positions_at_zero, sources_are_answering,
+                        chains_are_shared, entries_are_possible):
         try:
             achados.extend(verificacao(con))
         except Exception as erro:  # a broken check must not hide the others

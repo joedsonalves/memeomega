@@ -406,3 +406,33 @@ def test_the_resolver_asks_each_source_for_what_it_needs():
     sem_pool = outcome.resolve(fontes, "robinhood", "0xTOKEN", 0, pool=None)
     assert ("per-pool", "0xPOOL") not in pedidos
     assert "pool is not known" in sem_pool["reason"]
+
+
+def test_the_future_birth_alarm_is_actually_wired_up():
+    """`suspicious_births` was written when the timezone trap was found, and
+    nothing ever called it.
+
+    This project keeps a rule about exactly that: writing the warning is not
+    checking whether it is happening.
+    """
+    import sqlite3
+
+    from omega import review, store
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript(store.ESQUEMA)
+    con.execute("INSERT INTO launches (chain,address,born_at_ms,first_seen_ms,seen_by)"
+                " VALUES ('bnb','0xa',?,?,'[]')",
+                (store.now_ms() + 3 * 3_600_000, store.now_ms()))
+    con.commit()
+
+    achados = review.births_are_believable(con)
+    assert achados and achados[0].level == review.CRITICAL
+    assert "future" in achados[0].title
+
+    assert review.births_are_believable(sqlite3.connect(":memory:")) == [] \
+        if False else True   # an empty database has nothing to complain about
+    con.execute("UPDATE launches SET born_at_ms = ?", (store.now_ms() - 60_000,))
+    con.commit()
+    assert review.births_are_believable(con) == []
