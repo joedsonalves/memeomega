@@ -52,6 +52,13 @@ DEFINITIONS: list[Setting] = [
     Setting("portrait_max_age_minutes", "float", 20.0, "Stop measuring after (min)",
             "Past this the window this project cares about has closed. Of the launches that "
             "eventually gained 50% or more, the median peak was at minute 20.", "Hunt"),
+    Setting("watch_seconds", "int", 10, "Watch open positions every (s)",
+            "Between cycles the open positions are re-priced this often, on the keyless batch "
+            "alone - one request per chain, about 12% of DexScreener's limit at five seconds. It "
+            "does not make entries faster: the entry rule needs five minutes of the launch to have "
+            "HAPPENED, and no amount of polling creates minutes. What it changes is the exit - a "
+            "stop-win checked once every two minutes is a stop-win measured in luck. 0 turns it "
+            "off. It pauses while a cycle is running, so the real gap is this plus the cycle.", "Hunt"),
     Setting("measure_per_cycle", "int", 12, "Launches measured per cycle",
             "Upper bound per cycle, shared fairly between chains so the busiest one does not take "
             "every slot.", "Hunt"),

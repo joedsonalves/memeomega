@@ -398,14 +398,20 @@ def believable_price(snapshot: dict, last_known: float | None,
     )
 
 
-def price_seen(con, position, price: float, snapshot: dict | None) -> float:
+def price_seen(con, position, price: float, snapshot: dict | None, record: bool = True) -> float:
     """Record a price that was believed, and return the peak it implies.
 
     A row in `snapshots` means a number somebody stood behind at that moment -
     nothing refused is ever written here, and the position carries the time of
     its last real reading so that a stale number can be shown as stale.
+
+    `record` is False on the fast passes between cycles. Twelve positions priced
+    every five seconds is 200,000 snapshot rows a day, which would bury the
+    research record under its own polling. The POSITION always learns the new
+    price - that is what the exit rule and the dashboard read - and the periodic
+    row in `snapshots` is still written once a cycle, as before.
     """
-    if snapshot:
+    if snapshot and record:
         store.record_snapshot(con, position["chain"], position["address"],
                               dict(snapshot, price_usd=price))
     pico = max(position["peak_price_usd"] or 0, price)

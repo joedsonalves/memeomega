@@ -243,3 +243,29 @@ def test_a_stop_loss_typed_as_a_positive_number_still_protects():
     assert paper.exit_reason(con, posicao, 0.95, 1.0) is None
     cfg.set(con, "paper_stop_loss_pct", "0")
     assert paper.exit_reason(con, posicao, 0.01, 1.0) is None
+
+
+def test_the_fast_pass_updates_the_position_without_burying_the_record():
+    """Twelve positions priced every five seconds is 200,000 rows a day.
+
+    The position must learn the new price - that is what the exit rule and the
+    dashboard read - but the research record is not a polling log, so the row in
+    `snapshots` is written once a cycle and not once every five seconds.
+    """
+    con = _con()
+    posicao = _posicao(con, entry=1.0)
+    leitura = {"sources": ["dexscreener"], "price_usd": 1.5, "prices": {"dexscreener": 1.5}}
+
+    for _ in range(4):
+        posicao = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+        paper.price_seen(con, posicao, 1.5, leitura, record=False)
+
+    depois = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+    assert depois["last_price_usd"] == 1.5, "the position always learns the price"
+    assert depois["peak_price_usd"] == 1.5
+    assert depois["last_price_at_ms"] is not None
+    assert con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 0
+
+    paper.price_seen(con, depois, 1.6, leitura)
+    assert con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 1, \
+        "the cycle still writes one"
