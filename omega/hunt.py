@@ -101,11 +101,13 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
     """
     juntado: dict = {"sources": []}
     falhas: list[str] = []
+    perguntadas = 0
     for fonte in sources:
         if not fonte.serves_snapshot or not fonte.covers(chain):
             continue
         if fonte.budget.monthly_credits is not None:
             continue  # keep the paid ones for what only they can do
+        perguntadas += 1
         try:
             dados = fonte.snapshot(chain, address)
         except SourceError as erro:
@@ -128,8 +130,17 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
         # Silence here is what made a dead token indistinguishable from a quiet
         # one: the caller received {} either way, and an open position simply
         # stopped moving with nothing anywhere saying why.
-        log(f"  [{chain}] nobody could read {address[:10]}: "
-            f"{'; '.join(falhas) or 'no free source covers this chain'}")
+        # "nobody covers this chain" and "everybody looked and found nothing"
+        # are different facts with the same empty result. Saying the first when
+        # the second happened sends the reader to check the coverage table for
+        # a token that is simply too new to be listed anywhere.
+        if falhas:
+            motivo = "; ".join(falhas)
+        elif perguntadas:
+            motivo = f"{perguntadas} free source(s) answered, none of them knows it yet"
+        else:
+            motivo = "no free source covers this chain"
+        log(f"  [{chain}] nobody could read {address[:10]}: {motivo}")
         return {}
     return juntado
 
