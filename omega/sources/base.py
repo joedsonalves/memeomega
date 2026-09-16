@@ -38,7 +38,9 @@ class Launch:
 
     @property
     def key(self):
-        return (self.chain, self.address.lower())
+        from ..store import canonical
+
+        return (self.chain, canonical(self.address))
 
 
 #: Words a provider uses when the answer is "you have spent your allowance".

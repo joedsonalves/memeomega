@@ -203,7 +203,7 @@ def _slippage(size_usd: float, liquidity_usd: float | None) -> float:
 def _skip(con, chain: str, address: str, reason: str, detail: dict | None = None) -> Decision:
     con.execute(
         "INSERT INTO paper_skips (chain, address, at_ms, reason, detail) VALUES (?,?,?,?,?)",
-        (chain, address.lower(), store.now_ms(), reason, json.dumps(detail or {})),
+        (chain, store.canonical(address), store.now_ms(), reason, json.dumps(detail or {})),
     )
     con.commit()
     return Decision(False, reason, detail)
@@ -268,7 +268,7 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
 
     ja_aberta = con.execute(
         "SELECT 1 FROM paper_positions WHERE chain=? AND address=? AND closed_at_ms IS NULL",
-        (chain, address.lower()),
+        (chain, store.canonical(address)),
     ).fetchone()
     if ja_aberta:
         return _skip(con, chain, address, "already holding it")
@@ -320,13 +320,13 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
         "INSERT INTO paper_positions (chain, address, symbol, quantity, entry_price_usd, cost_usd,"
         " gas_paid_usd, peak_price_usd, last_price_usd, last_price_at_ms, opened_at_ms, open_reason)"
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (chain, address.lower(), symbol, quantidade, preco_execucao, stake,
+        (chain, store.canonical(address), symbol, quantidade, preco_execucao, stake,
          GAS_USD_PER_LEG, preco_execucao, preco, store.now_ms(), store.now_ms(), motivo),
     )
     con.execute(
         "INSERT INTO paper_trades (chain, address, symbol, side, at_ms, price_usd, quantity, usd,"
         " fee_usd, gas_usd, pnl_usd, reason, payload) VALUES (?,?,?,'buy',?,?,?,?,?,?,NULL,?,?)",
-        (chain, address.lower(), symbol, store.now_ms(), preco_execucao, quantidade, stake,
+        (chain, store.canonical(address), symbol, store.now_ms(), preco_execucao, quantidade, stake,
          taxa, GAS_USD_PER_LEG, motivo, json.dumps({"safety": assessment.as_dict(),
                                                     "vitals": vitals.as_dict().get("windows")})),
     )

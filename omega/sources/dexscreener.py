@@ -44,12 +44,15 @@ class DexScreener(Source):
             dados = self._get(f"{self.BASE}/latest/dex/tokens/{','.join(lote)}")
             pares = dados.get("pairs") or []
             for endereco in lote:
+                # matched case-insensitively ON PURPOSE: this is the one place
+                # that must still find a token stored under the old mangled
+                # spelling, and the key it returns is the address the API gave.
                 alvo = endereco.lower()
                 meus = [p for p in pares
                         if ((p.get("baseToken") or {}).get("address") or "").lower() == alvo]
                 instantaneo = self._best(chain, meus)
                 if instantaneo:
-                    saida[alvo] = instantaneo
+                    saida[endereco] = instantaneo
         return saida
 
     def _best(self, chain: str, pares: list) -> dict:

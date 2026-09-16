@@ -99,10 +99,32 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def canonical(address: str) -> str:
+    """The contract address, written the one way this project will write it.
+
+    An EVM address is hexadecimal and case-insensitive, so lower-casing it turns
+    four spellings of one contract into one row. A Solana address is **base58,
+    and case-insensitive it is not**: `4rQdXU7eSZZy...` and
+    `4rqdxu7eszzy...` are not the same string, and only the first one exists.
+
+    Lower-casing everything looked tidy and quietly stored 4,401 Solana
+    launches under addresses that do not exist. Nothing broke loudly, because
+    DexScreener happens to match case-insensitively - but every Solscan link on
+    the dashboard was dead, every "copy contract" button handed out a broken
+    address, and any provider that matches exactly (Jupiter, an RPC node) would
+    have found nothing and been believed.
+
+    See [[rules/Identify a token only by contract address]]: a mangled address
+    is not the contract address.
+    """
+    limpo = (address or "").strip()
+    return limpo.lower() if limpo[:2].lower() == "0x" else limpo
+
+
 def record_launch(con, launch, seen_by: list[str], pool: str | None = None) -> None:
     linha = con.execute(
         "SELECT seen_by FROM launches WHERE chain=? AND address=?",
-        (launch.chain, launch.address.lower()),
+        (launch.chain, canonical(launch.address)),
     ).fetchone()
     if linha:
         vistos = sorted(set(json.loads(linha["seen_by"])) | set(seen_by))
@@ -110,13 +132,13 @@ def record_launch(con, launch, seen_by: list[str], pool: str | None = None) -> N
             "UPDATE launches SET seen_by=?, symbol=COALESCE(symbol,?), born_at_ms=COALESCE(born_at_ms,?),"
             " liquidity_usd=COALESCE(?, liquidity_usd), pool=COALESCE(pool,?) WHERE chain=? AND address=?",
             (json.dumps(vistos), launch.symbol, launch.born_at_ms, launch.liquidity_usd, pool,
-             launch.chain, launch.address.lower()),
+             launch.chain, canonical(launch.address)),
         )
     else:
         con.execute(
             "INSERT INTO launches (chain, address, symbol, name, born_at_ms, first_seen_ms, seen_by, liquidity_usd, pool)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
-            (launch.chain, launch.address.lower(), launch.symbol, launch.name, launch.born_at_ms,
+            (launch.chain, canonical(launch.address), launch.symbol, launch.name, launch.born_at_ms,
              now_ms(), json.dumps(sorted(set(seen_by))), launch.liquidity_usd, pool),
         )
     con.commit()
@@ -126,7 +148,7 @@ def record_vitals(con, chain: str, address: str, vitals, age_minutes: float | No
     con.execute(
         "INSERT INTO vitals (chain, address, taken_at_ms, age_minutes, source, no_data, reason, bars, payload)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
-        (chain, address.lower(), now_ms(), age_minutes, vitals.source, int(vitals.no_data),
+        (chain, canonical(address), now_ms(), age_minutes, vitals.source, int(vitals.no_data),
          vitals.reason, vitals.bars, json.dumps(vitals.as_dict())),
     )
     con.commit()
@@ -135,7 +157,7 @@ def record_vitals(con, chain: str, address: str, vitals, age_minutes: float | No
 def record_snapshot(con, chain: str, address: str, payload: dict) -> None:
     con.execute(
         "INSERT INTO snapshots (chain, address, taken_at_ms, source, payload) VALUES (?,?,?,?,?)",
-        (chain, address.lower(), now_ms(), payload.get("source", "?"), json.dumps(payload)),
+        (chain, canonical(address), now_ms(), payload.get("source", "?"), json.dumps(payload)),
     )
     con.commit()
 
@@ -145,7 +167,7 @@ def record_outcome(con, chain: str, address: str, peak: float | None, minutes_to
     con.execute(
         "INSERT OR REPLACE INTO outcomes (chain, address, measured_at_ms, peak_multiple, minutes_to_peak,"
         " last_multiple, source, payload) VALUES (?,?,?,?,?,?,?,?)",
-        (chain, address.lower(), now_ms(), peak, minutes_to_peak, last, source, json.dumps(payload or {})),
+        (chain, canonical(address), now_ms(), peak, minutes_to_peak, last, source, json.dumps(payload or {})),
     )
     con.commit()
 
@@ -158,7 +180,7 @@ def record_safety(con, chain: str, address: str, assessment) -> None:
     """
     con.execute(
         "INSERT INTO safety (chain, address, taken_at_ms, verdict, tradeable, payload) VALUES (?,?,?,?,?,?)",
-        (chain, address.lower(), now_ms(), assessment.verdict, int(assessment.tradeable),
+        (chain, canonical(address), now_ms(), assessment.verdict, int(assessment.tradeable),
          json.dumps(assessment.as_dict())),
     )
     con.commit()

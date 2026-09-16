@@ -68,3 +68,50 @@ Two things follow, and only one of them is code.
   minutes on Robinhood are measured by Codex and nobody else - which means
   choosing which fourteen launches an hour matter, rather than measuring what
   the queue happens to reach.
+
+## Birdeye is metered, and the table above never said so (2026-09-16)
+
+The row reads "60 rpm, account-wide", which is the rate limit and is true. It is
+not the constraint. **Birdeye bills in compute units: 30,000 a month on the free
+plan**, and OHLCV is one of the expensive calls. Modelled as "a rate limit and
+no month", it was allowed to spend the allowance as fast as the loop could ask -
+and it did, in about a day.
+
+The arithmetic matches the failure exactly: **997 recorded calls x ~30 CU =
+29,910**, and Birdeye began answering `Compute units usage limit exceeded` to
+everything right about there.
+
+**The fix:** the allowance is turned into a monthly call budget
+(`BIRDEYE_MONTHLY_CU / BIRDEYE_CU_PER_CALL`) and paced by the same machinery
+that protects Codex. On the free plan that is roughly **a thousand calls a
+month - one every 43 minutes**, which settles what Birdeye is: a precision
+instrument, not a workhorse, exactly as [[../decisions/ADR 007 - A metered source is a precision instrument]]
+says of the others.
+
+**Consequence to face rather than work around:** with Birdeye paced to 33 calls
+a day, candle coverage of Robinhood Chain is Codex at 14 portraits an hour plus
+Birdeye at one an hour. Either a paid plan (Lite is $39/month for 2.5M CU, which
+is ~83,000 calls) or the portrait on Robinhood is a rationed thing that has to
+be aimed at the launches already showing signs of life.
+
+## What the meme-coin API threads are actually worth (2026-09-16)
+
+Read through a Solana monitoring thread and three vendor comparisons, looking
+for something that fills the candle gap. What survived:
+
+* **Jupiter price API** - keyless, 100 tokens per call, and the shape of the
+  answer is good. It did not price a single one of 60 newborn pump.fun tokens,
+  which is the only population this project cares about. It also returns
+  `launchpad` and `createdAt`, which are worth having for free.
+* **Build the candles instead of asking for them.** Someone in that thread polls
+  a batch price endpoint every second and assembles their own one-minute OHLC.
+  For this project it is the only path to a portrait on chains where nobody
+  serves OHLCV free - and it is a real change: volume per minute cannot be
+  derived from a price, so the portrait would have to be re-defined around what
+  a snapshot does carry (rolling 5-minute volume, buys, sells).
+* Everything else was Solana-only streaming behind a paid tier, or swap
+  execution, which this project does not do.
+
+**The uncomfortable part:** every one of those services is Solana-only, and
+Solana is the chain that already works. The hole is Robinhood Chain, and none of
+them reach it.
