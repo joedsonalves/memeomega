@@ -49,3 +49,78 @@ def test_a_launch_cannot_be_born_in_the_future():
 
     futuro = int(time.time() * 1000) + 3 * 3_600_000
     assert futuro > int(time.time() * 1000) + 60_000, "the store must reject this as bad data"
+
+
+def test_a_quota_refusal_is_not_a_bad_request():
+    """Birdeye says "Compute units usage limit exceeded" with HTTP **400**.
+
+    A status code that means "your request was malformed", carrying a body that
+    means "your allowance is gone". Left to the status code alone it raised a
+    bare HTTPError, was logged as `HTTPError`, and every measurement on three
+    chains came back empty for hours with no name on the cause. The refusal is
+    classified by what the provider SAID.
+    """
+    import io as _io
+    import urllib.error
+
+    from omega.errors import OutOfQuota, RateLimited
+    from omega.sources import base
+
+    def refusal(code, body):
+        erro = urllib.error.HTTPError("u", code, "msg", {}, _io.BytesIO(body.encode()))
+        return base._refusal("birdeye", erro)
+
+    gasto = refusal(400, '{"success":false,"message":"Compute units usage limit exceeded"}')
+    assert isinstance(gasto, OutOfQuota)
+    assert "compute units" in str(gasto).lower(), "the provider's own words, not ours"
+
+    assert isinstance(refusal(429, "slow down"), RateLimited)
+    assert isinstance(refusal(503, "busy"), RateLimited)
+    assert isinstance(refusal(400, "rate limit reached"), RateLimited)
+
+    # a real bad request stays a bad request - it is a bug, not a budget
+    assert isinstance(refusal(400, "invalid address"), urllib.error.HTTPError)
+    assert isinstance(refusal(500, "boom"), urllib.error.HTTPError)
+
+
+def test_the_month_survives_a_restart():
+    """The counter lived only in memory, so a restart put the month back to zero.
+
+    `save_usage` then overwrote the stored total with the smaller number, and a
+    10,000-credit month could be spent several times over without the cap ever
+    tripping - the one thing the budget exists to prevent.
+    """
+    import sqlite3
+
+    from omega import store
+    from omega.budget import Budget
+    from omega.errors import OutOfQuota
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript(store.ESQUEMA)
+
+    gasto = Budget("codex", monthly_credits=10, paced=False)
+    for _ in range(9):
+        gasto.spend()
+    store.save_usage(con, [gasto.report()])
+
+    # a new process: same month, same database, no memory of any of it
+    depois = Budget("codex", monthly_credits=10, paced=False)
+    assert depois.spent == 0
+    from omega.registry import build_sources  # noqa: F401  (the runner's path)
+    linha = con.execute("SELECT calls FROM api_usage WHERE source='codex'").fetchone()
+    depois.preload(linha["calls"])
+
+    assert depois.spent == 9
+    depois.spend()
+    try:
+        depois.spend()
+    except OutOfQuota:
+        pass
+    else:
+        raise AssertionError("the cap must trip after a restart, not be handed a fresh month")
+
+    # and saving again must not shrink the total back down
+    store.save_usage(con, [depois.report()])
+    assert con.execute("SELECT calls FROM api_usage WHERE source='codex'").fetchone()["calls"] == 10

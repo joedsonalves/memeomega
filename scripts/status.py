@@ -59,7 +59,7 @@ def main() -> None:
         print(f"   (could not rank: {erro})")
 
     print("\n API budget this month")
-    for fonte in build_sources():
+    for fonte in build_sources(con):
         linha = con.execute(
             "SELECT calls FROM api_usage WHERE source=? ORDER BY month DESC LIMIT 1", (fonte.name,)
         ).fetchone()

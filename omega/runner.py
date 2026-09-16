@@ -211,12 +211,18 @@ def main() -> None:
         log("another runner is already collecting - this one is stepping aside")
         return
 
-    sources = build_sources()
+    con = store.connect()
+    # The database first: a source built without it believes the month is
+    # untouched, and every restart would hand it a fresh allowance.
+    sources = build_sources(con)
     if not sources:
         log("no source is configured - copy .env.example to .env and fill in at least one key")
         return
     log(f"sources: {', '.join(f.name for f in sources)}")
-    con = store.connect()
+    for fonte in sources:
+        gasto = fonte.budget.report()
+        if gasto["monthly_credits"]:
+            log(f"  {fonte.name}: {gasto['spent']} of {gasto['monthly_credits']} credits used this month")
 
     while True:
         try:

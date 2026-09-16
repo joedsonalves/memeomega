@@ -9,6 +9,8 @@ the day every quota is gone.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from . import config
 from .budget import Budget
 from .sources.birdeye import Birdeye
@@ -18,7 +20,13 @@ from .sources.geckoterminal import GeckoTerminal
 from .sources.mobula import Mobula
 
 
-def build_sources() -> list:
+def build_sources(con=None) -> list:
+    """The sources that are usable, with the month they are already in.
+
+    `con` is optional only so a script can ask what exists without a database.
+    The runner always passes it: without it every restart tells each metered
+    source that the month is untouched.
+    """
     fontes = [
         # paced: the monthly allowance spread across the month, so a metered
         # source answers roughly once every four minutes instead of emptying
@@ -31,4 +39,13 @@ def build_sources() -> list:
         GeckoTerminal(Budget("geckoterminal", None, requests_per_minute=config.GECKOTERMINAL_RPM)),
         DexScreener(Budget("dexscreener", None, requests_per_minute=config.DEXSCREENER_RPM)),
     ]
-    return [f for f in fontes if f.available()]
+    usaveis = [f for f in fontes if f.available()]
+    if con is not None:
+        mes = datetime.now(timezone.utc).strftime("%Y-%m")
+        for fonte in usaveis:
+            linha = con.execute(
+                "SELECT calls FROM api_usage WHERE source=? AND month=?", (fonte.name, mes)
+            ).fetchone()
+            if linha:
+                fonte.budget.preload(linha["calls"])
+    return usaveis

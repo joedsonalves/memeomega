@@ -89,6 +89,20 @@ class Budget:
             mes = self._month()
             self._spent[mes] = self._spent.get(mes, 0) + credits
 
+    def preload(self, spent: int) -> None:
+        """Start the month where the database says it already is.
+
+        The counter lived only in memory, so every restart put the month back to
+        zero and `save_usage` then OVERWROTE the stored total with the smaller
+        number. A 10,000-credit month could be spent several times over and the
+        cap would never trip - the one thing this class exists to prevent. The
+        pace between calls is still per-process, which is correct: it is about
+        this loop, not about the month.
+        """
+        with self._lock:
+            mes = self._month()
+            self._spent[mes] = max(self._spent.get(mes, 0), int(spent or 0))
+
     def refund(self, credits: int = 1) -> None:
         """Give credits back when the provider refused without serving data."""
         with self._lock:
