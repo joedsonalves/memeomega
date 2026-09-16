@@ -277,3 +277,57 @@ def test_robinhood_refuses_an_address_where_a_pool_id_belongs():
             pass
         else:
             raise AssertionError(f"{errado!r} must be refused, not searched for")
+
+
+def _swap_payload(amount0: int, amount1: int, sqrt_price_x96: int) -> str:
+    """A V4 Swap log body: amount0, amount1, sqrtPriceX96, then fields we ignore."""
+    def palavra(v):
+        return f"{v & ((1 << 256) - 1):064x}"
+    return "0x" + "".join(palavra(v) for v in (amount0, amount1, sqrt_price_x96, 0, 0, 0))
+
+
+def test_the_price_is_the_pools_price_and_not_what_one_trade_paid():
+    """Dividing a swap's amounts gives the price THAT ORDER got, impact and all.
+
+    A large order into a thin pool executes far from where the pool actually
+    sits, so a position would be priced at a number nobody else can get.
+    Measured against DexScreener on a live pool: the executed price of the last
+    swap was 14.7% away, the pool's own price 2.7% - and the pool's price was
+    the one DexScreener drifted towards over the next minute.
+    """
+    from omega.sources.robinhood_rpc import mid_price, price_and_volume
+
+    um = 1 << 96  # sqrtPriceX96 for a 1:1 pool
+    # 10 units of base went in, 5 of quote came out - an executed price of 0.5 -
+    # while the pool itself ends at 1.0
+    dados = _swap_payload(10 * 10 ** 18, -5 * 10 ** 18, um)
+    preco, usd = price_and_volume(dados, quote_e_1=True, casas_base=18, casas_quote=18,
+                                  quote_usd=2.0)
+    assert abs(preco - 2.0) < 1e-9, "the pool ended at 1.0 base-per-quote, worth $2"
+    assert abs(usd - 10.0) < 1e-9, "and $2 x 5 quote tokens changed hands"
+
+    # no pool price in the log at all: the executed price is better than no bar
+    caido = _swap_payload(10 * 10 ** 18, -5 * 10 ** 18, 0)
+    preco, _ = price_and_volume(caido, True, 18, 18, 2.0)
+    assert abs(preco - 1.0) < 1e-9
+
+    assert mid_price(0, True, 18, 18, 1.0) is None
+
+
+def test_which_side_is_the_money_decides_the_price_not_the_label():
+    """Uniswap orders a pool's currencies by address, and nothing else does.
+
+    Read from the wrong side the answer is the reciprocal - which for a token at
+    1e-7 is 1e7, a number that looks like a different token rather than like an
+    error.
+    """
+    from omega.sources.robinhood_rpc import mid_price
+
+    quatro = (1 << 96) * 2  # (2)^2 = 4: four currency1 per currency0
+
+    assert abs(mid_price(quatro, True, 18, 18, 1.0) - 4.0) < 1e-9
+    assert abs(mid_price(quatro, False, 18, 18, 1.0) - 0.25) < 1e-9
+
+    # and the decimals are undone on the side that owns them
+    com_casas = mid_price(quatro, True, casas_base=18, casas_quote=6, quote_usd=1.0)
+    assert abs(com_casas - 4.0 * 10 ** 12) < 1.0
