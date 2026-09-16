@@ -144,6 +144,21 @@ def record_launch(con, launch, seen_by: list[str], pool: str | None = None) -> N
     con.commit()
 
 
+def remember_pool(con, chain: str, address: str, pool: str | None) -> None:
+    """Keep the pool the first time any source mentions it, and never overwrite.
+
+    Discovery does not always carry it - on Robinhood Chain it never did, which
+    left every per-pool source unable to answer for the chain that matters most.
+    """
+    if not pool:
+        return
+    con.execute(
+        "UPDATE launches SET pool=COALESCE(pool,?) WHERE chain=? AND address=?",
+        (pool, chain, canonical(address)),
+    )
+    con.commit()
+
+
 def record_vitals(con, chain: str, address: str, vitals, age_minutes: float | None) -> None:
     con.execute(
         "INSERT INTO vitals (chain, address, taken_at_ms, age_minutes, source, no_data, reason, bars, payload)"

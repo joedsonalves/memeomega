@@ -53,6 +53,9 @@ BIRDEYE_RPM = number("BIRDEYE_RPM", 60)
 BIRDEYE_MONTHLY_CU = number("BIRDEYE_MONTHLY_CU", 30_000)
 BIRDEYE_CU_PER_CALL = max(1, number("BIRDEYE_CU_PER_CALL", 30))
 GECKOTERMINAL_RPM = number("GECKOTERMINAL_RPM", 30)
+# Robinhood Chain is read straight from its public RPC endpoints: no key, no
+# month, only good manners.
+ROBINHOOD_RPC_RPM = number("ROBINHOOD_RPC_RPM", 600)
 DEXSCREENER_RPM = number("DEXSCREENER_RPM", 300)
 
 DB_PATH = ROOT / text("OMEGA_DB_PATH", "data/memeomega.db")

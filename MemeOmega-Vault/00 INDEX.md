@@ -17,6 +17,8 @@ It does not buy anything real. Before it ever does, read
 ## Current state (2026-09-15)
 
 - Hunting Robinhood Chain, Solana, BNB and Base; ~350 launches seen per cycle.
+- **Robinhood Chain is measured from its own RPC**, not from a vendor - see
+  [[decisions/ADR 009 - Robinhood Chain is read from the chain, not from a vendor]].
 - **Mobula is off** and that is fine for now - see
   [[decisions/ADR 005 - Mobula is optional, and what its absence costs]].
 - Paper trading on, $100, $1 per ticket, entry at $2,000 of five-minute volume.

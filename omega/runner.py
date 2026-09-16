@@ -86,6 +86,15 @@ def cycle(sources, con) -> dict:
     )
     for linha in fila:
         idade = hunt.age_minutes(linha["born_at_ms"])
+        # A source that reads per pool cannot start without one, and discovery
+        # does not always carry it - on Robinhood Chain it never does. Asking
+        # the free sources first costs a second and is the difference between a
+        # portrait and a `no_data` row.
+        if not linha["pool"]:
+            adiantado = hunt.cross_check(sources, linha["chain"], linha["address"], log=log)
+            if adiantado.get("pool"):
+                store.remember_pool(con, linha["chain"], linha["address"], adiantado["pool"])
+                linha = dict(linha, pool=adiantado["pool"])
         vitais = hunt.measure_launch(
             sources, linha["chain"], linha["address"], linha["born_at_ms"],
             minutes=15, pool=linha["pool"], log=log,
@@ -103,6 +112,10 @@ def cycle(sources, con) -> dict:
         instantaneo = hunt.cross_check(sources, linha["chain"], linha["address"], log=log)
         if instantaneo:
             store.record_snapshot(con, linha["chain"], linha["address"], instantaneo)
+            # A launch discovered without its pool can still be measured next
+            # cycle by the sources that need one - but only if the pool is kept
+            # the moment somebody mentions it.
+            store.remember_pool(con, linha["chain"], linha["address"], instantaneo.get("pool"))
         avaliacao = safety.assess(linha["chain"], linha["address"], instantaneo,
                                   min_liquidity_usd=settings.get(con, "safety_min_liquidity_usd"))
         store.record_safety(con, linha["chain"], linha["address"], avaliacao)
