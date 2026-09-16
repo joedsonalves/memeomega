@@ -405,11 +405,15 @@ def test_a_launch_nobody_can_resolve_does_not_hold_up_the_queue():
     # works through the backlog before coming back round
     for l in seguinte:
         store.record_outcome_miss(con, l["chain"], l["address"], "nobody serves candles")
-    assert [l["symbol"] for l in store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)]         == ["T6", "T7"], "the never-tried ones are reached at last"
+    ultimos = store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)
+    assert [l["symbol"] for l in ultimos] == ["T6", "T7"], "the never-tried ones are reached at last"
 
-    # and after the back-off the failures come round again rather than being abandoned
+    # and after the back-off the failures come round again rather than being
+    # abandoned - once nothing untried is left, oldest first decides again
+    for l in ultimos:
+        store.record_outcome_miss(con, l["chain"], l["address"], "nobody serves candles")
     con.execute("UPDATE outcome_misses SET last_try_ms = ?", (agora - 2 * 3_600_000,))
     con.commit()
     voltaram = store.pending_outcomes(con, agora - 24 * 3_600_000, limit=3)
-    assert [l["symbol"] for l in voltaram][:3] == ["T0", "T1", "T2"]
+    assert [l["symbol"] for l in voltaram] == ["T0", "T1", "T2"]
     assert con.execute("SELECT tries FROM outcome_misses WHERE address='0x0'").fetchone()[0] == 1
