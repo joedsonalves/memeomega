@@ -146,7 +146,11 @@ def cycle(sources, con) -> dict:
     ).fetchall()
     for linha in maduros:
         r = outcome.resolve(sources, linha["chain"], linha["address"], linha["born_at_ms"], pool=linha["pool"])
-        if not r:
+        if not r.get("source"):
+            # An empty dict used to mean both "nothing to say" and "nobody could
+            # be asked", and the second one was invisible: the same five
+            # launches were retried every cycle, forever, in silence.
+            log(f"  outcome {linha['symbol'] or linha['address'][:10]:<12} unresolved: {r.get('reason')}")
             continue
         store.record_outcome(con, linha["chain"], linha["address"], r.get("peak_multiple"),
                              r.get("minutes_to_peak"), r.get("last_multiple"), r.get("source"), r)

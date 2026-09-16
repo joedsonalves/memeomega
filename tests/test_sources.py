@@ -357,3 +357,52 @@ def test_the_chain_reader_refuses_a_window_it_would_hammer():
         raise AssertionError("a day must be refused before a single call is made")
 
     assert MAX_WINDOW_MINUTES >= 20, "a 15-minute portrait of a 20-minute-old token must fit"
+
+
+def test_the_resolver_asks_each_source_for_what_it_needs():
+    """It picked the target by source NAME, and there are two per-pool sources now.
+
+    The second was handed a contract address where a 32-byte poolId belongs, so
+    every Robinhood launch that ever matured was refused - silently, every
+    cycle, forever, because an empty answer meant both "no history" and "nobody
+    could be asked".
+    """
+    from omega import outcome
+    from omega.budget import Budget
+    from omega.errors import NotSupported
+    from omega.sources.base import Source
+
+    pedidos = []
+
+    class PorPool(Source):
+        name = "per-pool"
+        serves_candles = True
+        needs_pool = True
+        chains = ("robinhood",)
+
+        def candles_1m(self, chain, alvo, de, ate):
+            pedidos.append(("per-pool", alvo))
+            raise NotSupported("nothing here")
+
+    class PorToken(Source):
+        name = "per-token"
+        serves_candles = True
+        chains = ("robinhood",)
+
+        def candles_1m(self, chain, alvo, de, ate):
+            pedidos.append(("per-token", alvo))
+            raise NotSupported("nothing here either")
+
+    fontes = [PorPool(Budget("a", None)), PorToken(Budget("b", None))]
+    resposta = outcome.resolve(fontes, "robinhood", "0xTOKEN", 0, pool="0xPOOL")
+
+    assert ("per-pool", "0xPOOL") in pedidos, "the per-pool source must get the pool"
+    assert ("per-token", "0xTOKEN") in pedidos, "and the other one the token"
+    assert resposta.get("source") is None
+    assert "nothing here" in resposta["reason"], "and the failure carries its reasons"
+
+    # with no pool known, the per-pool source is skipped and says why
+    pedidos.clear()
+    sem_pool = outcome.resolve(fontes, "robinhood", "0xTOKEN", 0, pool=None)
+    assert ("per-pool", "0xPOOL") not in pedidos
+    assert "pool is not known" in sem_pool["reason"]
