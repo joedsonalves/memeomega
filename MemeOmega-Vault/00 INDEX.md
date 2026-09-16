@@ -20,6 +20,8 @@ It does not buy anything real. Before it ever does, read
 - **Mobula is off** and that is fine for now - see
   [[decisions/ADR 005 - Mobula is optional, and what its absence costs]].
 - Paper trading on, $100, $1 per ticket, entry at $2,000 of five-minute volume.
+- Exit: hold to the target, unless a **stop-win** is set - see
+  [[decisions/ADR 008 - The stop-win is a switch, not another layer]].
 - Dashboard on `http://localhost:8500`, settings editable there.
 
 ## Current priority
@@ -48,6 +50,7 @@ Each one produced a plausible number instead of an error:
 - [[traps/A fair queue is not the youngest first]]
 - [[traps/A monthly allowance is a rate]]
 - [[traps/Rate limiting looks like an empty answer]]
+- [[traps/A refused price is not a price]]
 
 ## Where the rest lives
 

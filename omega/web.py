@@ -155,6 +155,9 @@ const preco = (v) => {
 };
 const esc = (s) => String(s ?? '').replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
 const sign = (v) => v > 0 ? 'up' : v < 0 ? 'down' : 'dim';
+// Notes explaining a missing price belong in the row, but a refusal reason is
+// a sentence long - the whole of it stays in the tooltip.
+const corte = (s, n = 42) => String(s).length > n ? String(s).slice(0, n - 1) + '…' : String(s);
 
 // Where to look at the token outside this dashboard. DexScreener carries the
 // chart AND the market cap on every chain hunted here, Robinhood included -
@@ -233,8 +236,10 @@ async function carregar() {
       <td class="dim">${esc(p.chain)}</td>
       <td>${usd(p.cost_usd)}</td>
       <td class="dim">${preco(p.entry_price_usd)}</td>
-      <td>${preco(p.price_usd)}<br><span class="dim" style="font-size:10px">${esc(p.price_age)}</span></td>
-      <td class="${sign(p.change_pct)}">${p.change_pct === null ? '—' : (p.change_pct * 100).toFixed(1) + '%'}</td>
+      <td>${preco(p.price_usd)}<br><span class="${p.stale ? 'warn' : 'dim'}" style="font-size:10px"
+          title="${esc(p.price_note)}">${esc(p.price_age)}${p.price_note ? ' · ' + esc(corte(p.price_note)) : ''}</span></td>
+      <td class="${p.stale ? 'warn' : sign(p.change_pct)}" title="${p.stale ? 'the price behind this change is not current' : ''}"
+          >${p.change_pct === null ? '—' : (p.change_pct * 100).toFixed(1) + '%'}${p.stale ? ' ⚠' : ''}</td>
       <td class="dim">${p.peak_multiple ? p.peak_multiple.toFixed(2) + '×' : '—'}</td>
       <td class="dim">${esc(p.opened_at)}</td>
     </tr>`);
@@ -272,9 +277,12 @@ async function carregar() {
     b => `<tr><td>${esc(b.source)}</td><td>${b.calls}</td><td class="dim">${b.cap || 'no cap'}</td></tr>`);
 
   $('updated').textContent = 'updated ' + new Date().toLocaleTimeString();
+  const saida = d.rules.stop_win > 0
+    ? `stop-win at +${(d.rules.stop_win * 100).toFixed(0)}% (hold-until and give-back ignored)`
+    : `hold to +${(d.rules.target * 100).toFixed(0)}% then give back `
+      + `${(d.rules.giveback * 100).toFixed(0)}% of the excess`;
   $('foot').textContent = `entry: 5-minute volume >= ${usd(d.rules.min_volume_5m)} with at most `
-    + `${d.rules.max_silent} silent minutes · exit: hold to +${(d.rules.target * 100).toFixed(0)}% then give back `
-    + `${(d.rules.giveback * 100).toFixed(0)}% of the excess · stake ${usd(d.rules.stake)}`;
+    + `${d.rules.max_silent} silent minutes · exit: ${saida} · stake ${usd(d.rules.stake)}`;
 }
 
 let cfgDefs = [], cfgDirty = false;
@@ -344,20 +352,24 @@ def _state() -> dict:
 
     posicoes = []
     valor_aberto = 0.0
+    # The price is read from the position itself, where only a reading that was
+    # BELIEVED is ever written. It used to come from the newest snapshot, and a
+    # refused reading was being stored back as a fresh one - so a change frozen
+    # for hours carried a timestamp saying "just now".
+    parado_apos = max(10.0, settings.get(con, "cycle_seconds") * 3 / 60.0)
     for p in paper.open_positions(con):
-        preco = con.execute(
-            "SELECT json_extract(payload, '$.price_usd') preco, taken_at_ms ts FROM snapshots"
-            " WHERE chain=? AND address=? ORDER BY taken_at_ms DESC LIMIT 1",
-            (p["chain"], p["address"]),
-        ).fetchone()
-        atual = preco["preco"] if preco and preco["preco"] else None
+        atual = p["last_price_usd"]
+        idade = _minutos(p["last_price_at_ms"])
+        parado = atual is None or idade is None or idade > parado_apos
         if atual:
             valor_aberto += p["quantity"] * atual
         posicoes.append({
             "symbol": p["symbol"], "address": p["address"], "chain": p["chain"],
             "cost_usd": p["cost_usd"], "entry_price_usd": p["entry_price_usd"],
             "price_usd": atual,
-            "price_age": _idade(preco["ts"] if preco else None),
+            "price_age": _idade(p["last_price_at_ms"]),
+            "stale": parado,
+            "price_note": p["price_note"] or "",
             "change_pct": ((atual - p["entry_price_usd"]) / p["entry_price_usd"]) if atual else None,
             "peak_multiple": (p["peak_price_usd"] / p["entry_price_usd"]) if p["peak_price_usd"] else None,
             "opened_at": _quando(p["opened_at_ms"]),
@@ -405,6 +417,7 @@ def _state() -> dict:
         "rules": {
             "min_volume_5m": settings.get(con2, "paper_min_volume_5m"),
             "max_silent": settings.get(con2, "paper_max_silent_minutes"),
+            "stop_win": settings.get(con2, "paper_stop_win_pct"),
             "target": settings.get(con2, "paper_target_pct"),
             "giveback": settings.get(con2, "paper_giveback_pct"),
             "stake": settings.get(con2, "paper_stake_usd"),
@@ -412,6 +425,10 @@ def _state() -> dict:
     }
     con.close()
     return resultado
+
+
+def _minutos(ms: int | None) -> float | None:
+    return None if not ms else (store.now_ms() - ms) / 60_000
 
 
 def _idade(ms: int | None) -> str:

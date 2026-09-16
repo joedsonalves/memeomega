@@ -1,0 +1,196 @@
+"""What an open position is worth, and what closes it.
+
+Every test here is a position that misbehaved in the live database: one frozen
+behind a price it kept refusing, one nobody could price at all while the screen
+showed the change it had when it was last readable, and the exit rule that has
+to be a switch rather than another layer.
+"""
+
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from omega import paper, settings as cfg, store  # noqa: E402
+
+
+def _con():
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript(store.ESQUEMA)
+    cfg.ensure_schema(con)
+    paper.ensure_schema(con)
+    return con
+
+
+def _posicao(con, entry=1.0, peak=None, opened_at_ms=None):
+    con.execute(
+        "INSERT INTO paper_positions (chain, address, symbol, quantity, entry_price_usd, cost_usd,"
+        " peak_price_usd, opened_at_ms) VALUES ('bnb','0xaaa','TEST',1000,?,1,?,?)",
+        (entry, peak if peak is not None else entry, opened_at_ms or store.now_ms()),
+    )
+    con.commit()
+    return con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+
+
+def test_a_price_that_was_refused_is_not_written_as_a_fresh_one():
+    """The frozen change, in one assertion.
+
+    A refused reading used to be stored back as a snapshot carrying the current
+    time, so the dashboard showed a price that had not moved in four hours and
+    labelled it "just now". A miss records the note and nothing else - no
+    snapshot row, no new timestamp.
+    """
+    con = _con()
+    posicao = _posicao(con, entry=0.0002)
+
+    paper.price_missed(con, posicao, 5.8e-10, "refused a 400,000x price jump")
+    depois = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+
+    assert depois["last_price_at_ms"] is None, "a miss must not look like a reading"
+    assert depois["pending_price_usd"] == 5.8e-10
+    assert "refused" in depois["price_note"]
+    assert con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 0
+
+
+def test_a_price_that_was_believed_carries_its_own_time():
+    con = _con()
+    posicao = _posicao(con, entry=0.0002)
+    paper.price_missed(con, posicao, 5.8e-10, "refused")
+
+    posicao = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+    pico = paper.price_seen(con, posicao, 0.0009, {"sources": ["dexscreener"], "price_usd": 0.0009})
+
+    depois = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+    assert pico == 0.0009 and depois["peak_price_usd"] == 0.0009
+    assert depois["last_price_usd"] == 0.0009
+    assert depois["last_price_at_ms"] is not None
+    assert depois["price_note"] is None and depois["pending_price_usd"] is None, \
+        "a reading that arrived clears the note explaining why one had not"
+    assert con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 1
+
+
+def test_the_reference_for_belief_is_the_last_price_not_the_peak():
+    """A position that multiplied and came back is nowhere near its own peak.
+
+    Measured against the peak, every later reading looked like a wild jump and
+    was refused - so the position froze exactly when it started moving, which is
+    the only time it matters.
+    """
+    entrada, pico, agora = 1.0, 100.0, 1.4
+
+    # against the peak this ordinary move reads as a 71x fall and is refused
+    preco, recusa = paper.believable_price({"prices": {"dexscreener": agora}}, pico)
+    assert preco is None and recusa
+
+    # against the last believed price it is what it is: +40%
+    preco, recusa = paper.believable_price({"prices": {"dexscreener": agora}}, entrada)
+    assert preco == agora and recusa is None
+
+
+def test_stop_win_replaces_the_hold_to_target_rule():
+    """Above zero it is on, and then target and give-back are not consulted."""
+    con = _con()
+    posicao = _posicao(con, entry=1.0)
+
+    cfg.set(con, "paper_target_pct", "3000")     # +3000%, effectively never
+    cfg.set(con, "paper_giveback_pct", "50")
+    cfg.set(con, "paper_stop_win_pct", "0")
+
+    # off: a double does nothing, because the stated rule holds to the target
+    assert paper.exit_reason(con, posicao, 2.0, 2.0) is None
+
+    cfg.set(con, "paper_stop_win_pct", "100")    # +100%
+    motivo = paper.exit_reason(con, posicao, 2.0, 2.0)
+    assert motivo and "stop-win" in motivo
+
+    # below it, nothing closes - and the give-back floor is not consulted
+    # either, even though the peak is far above the price now
+    assert paper.exit_reason(con, posicao, 1.5, 9.0) is None
+
+
+def test_stop_win_reads_the_price_now_not_the_peak():
+    """Exits are checked once a cycle; a peak between two checks was never for sale."""
+    con = _con()
+    posicao = _posicao(con, entry=1.0)
+    cfg.set(con, "paper_stop_win_pct", "100")
+
+    assert paper.exit_reason(con, posicao, 1.2, 5.0) is None, \
+        "the peak touched +400% between checks is not a price anyone could take"
+    assert paper.exit_reason(con, posicao, 2.0, 5.0) is not None
+
+
+def test_stop_loss_and_time_stop_still_apply_with_stop_win_on():
+    """The stop-win replaces the target pair, not the protections."""
+    con = _con()
+    posicao = _posicao(con, entry=1.0, opened_at_ms=store.now_ms() - 5 * 3_600_000)
+    cfg.set(con, "paper_stop_win_pct", "100")
+
+    cfg.set(con, "paper_stop_loss_pct", "-80")
+    motivo = paper.exit_reason(con, posicao, 0.1, 1.0)
+    assert motivo and "stop-loss" in motivo
+
+    cfg.set(con, "paper_stop_loss_pct", "0")
+    cfg.set(con, "paper_time_stop_hours", "1")
+    motivo = paper.exit_reason(con, posicao, 1.1, 1.1)
+    assert motivo and "time-stop" in motivo
+
+
+def test_an_older_database_gains_the_price_columns_with_its_last_price():
+    """The upgrade must not make every open position read as never priced.
+
+    That is the same symptom as the bug being fixed, and it would have been
+    reported as one.
+    """
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript(store.ESQUEMA)
+    con.executescript(
+        """
+        CREATE TABLE paper_positions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, chain TEXT NOT NULL, address TEXT NOT NULL,
+          symbol TEXT, quantity REAL NOT NULL, entry_price_usd REAL NOT NULL, cost_usd REAL NOT NULL,
+          gas_paid_usd REAL NOT NULL DEFAULT 0, peak_price_usd REAL, opened_at_ms INTEGER NOT NULL,
+          closed_at_ms INTEGER, open_reason TEXT
+        );
+        INSERT INTO paper_positions (chain, address, quantity, entry_price_usd, cost_usd, opened_at_ms)
+        VALUES ('bnb','0xaaa',1000,0.0002,1,1);
+        """
+    )
+    con.execute(
+        "INSERT INTO snapshots (chain, address, taken_at_ms, source, payload)"
+        " VALUES ('bnb','0xaaa',1700,'dexscreener','{\"price_usd\": 0.00031}')"
+    )
+    con.commit()
+
+    paper.ensure_schema(con)
+
+    linha = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+    assert linha["last_price_usd"] == 0.00031
+    assert linha["last_price_at_ms"] == 1700
+
+
+def test_a_position_is_priced_the_moment_it_opens():
+    """Otherwise the row reads "no price" until the next cycle - the same
+    symptom as the freeze it sits next to, for two minutes, on every entry."""
+    from omega import safety
+    from omega.vitals import Candle, measure
+
+    minuto = 60_000
+    nasceu = store.now_ms() - 10 * minuto
+    base = (nasceu // minuto) * minuto
+    serie = [Candle(ts_ms=base + m * minuto, close=1.0 + m * 0.5, volume=3000.0) for m in range(6)]
+    vitais = measure(serie, nasceu, source="dexscreener")
+
+    con = _con()
+    limpo = safety.Safety().add("liquidity", safety.CLEAN, "$9,000")
+    decisao = paper.maybe_enter(con, "bnb", "0xAAA", "TEST", vitais, limpo,
+                                {"price_usd": 3.5, "liquidity_usd": 9000.0})
+    assert decisao.taken, decisao.reason
+
+    linha = con.execute("SELECT * FROM paper_positions WHERE id = 1").fetchone()
+    assert linha["last_price_usd"] == 3.5, "the market price, not the price paid"
+    assert linha["last_price_at_ms"] is not None
+    # the gap between the two is the friction, and it is real from second one
+    assert linha["entry_price_usd"] > linha["last_price_usd"]

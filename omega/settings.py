@@ -85,11 +85,20 @@ DEFINITIONS: list[Setting] = [
             "launch that is starting, it is one that already ended.", "Paper trading"),
 
     # --- exit ---
+    Setting("paper_stop_win_pct", "pct", config.PAPER_STOP_WIN_PCT, "Stop-win (%)",
+            "Close as soon as the gain reaches this. ABOVE ZERO IT IS ON, and then the two settings "
+            "below are ignored entirely - the two rules answer the same question in opposite ways, "
+            "and running both would mean neither is being tested. 100 = a double, 0 = off, which "
+            "leaves the hold-to-target rule in place. It is read against the price now, not the "
+            "peak: exits are checked once a cycle, and a peak between two checks was never for sale.",
+            "Exit"),
     Setting("paper_target_pct", "pct", config.PAPER_TARGET_PCT, "Hold until (%)",
-            "Nothing closes the position below this - no trailing, no take-profit. 3000 = +3000%.", "Exit"),
+            "IGNORED while Stop-win is above zero. Nothing closes the position below this - no "
+            "trailing, no take-profit. 3000 = +3000%.", "Exit"),
     Setting("paper_giveback_pct", "pct", config.PAPER_GIVEBACK_PCT, "Give back above target (%)",
-            "Past the target, close when the gain has given back this share of everything above it. "
-            "With 3000 and 50: a peak of +5000% closes at +4000%, a peak of +10000% at +6500%.", "Exit"),
+            "IGNORED while Stop-win is above zero. Past the target, close when the gain has given "
+            "back this share of everything above it. With 3000 and 50: a peak of +5000% closes at "
+            "+4000%, a peak of +10000% at +6500%.", "Exit"),
     Setting("paper_rug_exit", "bool", True, "Close when the pool is gone",
             "Not a stop-loss: holding a rugged token is not holding a position, it is holding "
             "nothing. Measured on the first day - two copies of the same meme pulled liquidity "

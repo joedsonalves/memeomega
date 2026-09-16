@@ -63,6 +63,8 @@ PAPER_MAX_SILENT_MINUTES = number("PAPER_MAX_SILENT_MINUTES", 3)
 # 30.0 = +3000%. Peak +5000% closes at +4000%; peak +10000% closes at +6500%.
 PAPER_TARGET_PCT = float(text("PAPER_TARGET_PCT", "30") or 30)
 PAPER_GIVEBACK_PCT = float(text("PAPER_GIVEBACK_PCT", "0.5") or 0.5)
+# A stop-win above zero REPLACES the two lines above: take the gain and leave.
+PAPER_STOP_WIN_PCT = float(text("PAPER_STOP_WIN_PCT", "0") or 0)        # 0 = off, 1 = +100%
 PAPER_STOP_LOSS_PCT = float(text("PAPER_STOP_LOSS_PCT", "0") or 0)     # 0 = off, -0.8 = -80%
 PAPER_TIME_STOP_HOURS = float(text("PAPER_TIME_STOP_HOURS", "0") or 0)  # 0 = off
 

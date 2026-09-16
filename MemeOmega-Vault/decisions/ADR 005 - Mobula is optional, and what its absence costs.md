@@ -37,6 +37,26 @@ money - see [[../rules/The line that changes when the money is real]]. If it
 stays off, the alternative is to pull holders and top-10 from Codex and Birdeye,
 which carry part of it.
 
+## Turning it back on is not one line any more (found 2026-09-15)
+
+`hunt.cross_check` - the only thing that builds the snapshot `safety.assess`
+reads - **skips every metered source on purpose**, to keep paid credits for the
+work only they can do:
+
+    if fonte.budget.monthly_credits is not None:
+        continue  # keep the paid ones for what only they can do
+
+Mobula is metered. So the behavioural fields never reach the gate *even with the
+key set*, and `concentration` would stay UNKNOWN anyway. The sentence above -
+"turn it back on before real money" - is currently not true: it takes the key
+**and** a decision about who may spend credits on the safety snapshot.
+
+That decision has a price attached and belongs to the person paying it: pricing
+one position costs one credit, and the gate runs on every launch that gets
+measured, roughly 12 a cycle. Left as it is, deliberately, until the money stops
+being fictitious - but recorded here, because "it is one line in .env" was the
+plan and it is not.
+
 **Design consequence worth keeping:** because every source declares what it can
 do and raises `NotSupported` for the rest, removing one was a one-line change in
 `.env` and nothing else. That is the whole argument for ADR 002.

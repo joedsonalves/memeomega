@@ -151,35 +151,40 @@ def check_paper_exits(sources, con) -> int:
     Prices come from the FREE sources only. Spending a metered credit to
     re-price a one-dollar fictitious position would be paying real quota for
     imaginary money.
+
+    A check that produces no price is recorded and said out loud. It used to
+    `continue` in silence, and that is how a position sat for four hours
+    showing the change it had when it was last readable: nothing in the log,
+    a fresh-looking timestamp on the dashboard, and the exit rule never even
+    consulted, because the loop gave up before reaching it.
     """
     if not settings.get(con, "paper_trading"):
         return 0
     paper.ensure_schema(con)
     fechadas = 0
     for posicao in paper.open_positions(con):
+        nome = posicao["symbol"] or posicao["address"][:10]
         instantaneo = hunt.cross_check(sources, posicao["chain"], posicao["address"], log=log)
-        ultimo = posicao["peak_price_usd"] or posicao["entry_price_usd"]
-        preco, recusa = paper.believable_price(instantaneo, ultimo)
-        if recusa:
-            log(f"  {posicao['symbol'] or posicao['address'][:10]}: {recusa}")
-        if not preco:
+        # The reference is the last price that was BELIEVED, never the peak. A
+        # position that multiplied and came back down sits a long way from its
+        # own peak, so measuring against the peak made every later reading look
+        # like a wild jump - and refused all of them, permanently. One position
+        # spent hours refusing the same 423,429x fall that had simply happened.
+        referencia = posicao["last_price_usd"] or posicao["entry_price_usd"]
+        preco, recusa = paper.believable_price(instantaneo, referencia, posicao["pending_price_usd"])
+        if preco is None:
+            nota = recusa or ("no free source answered" if not instantaneo else
+                              f"{', '.join(instantaneo.get('sources') or ['a source'])} answered with no price")
+            paper.price_missed(con, posicao, paper.reading(instantaneo), nota)
+            log(f"  {nome}: {nota}")
             continue
-        # Store it: without this the dashboard keeps showing the price from the
-        # moment of entry forever, and every position reads the same -0.5% -
-        # which is just the entry fee, mistaken for a market that never moves.
-        if instantaneo:
-            instantaneo = dict(instantaneo, price_usd=preco)
-            store.record_snapshot(con, posicao["chain"], posicao["address"], instantaneo)
-        pico = max(posicao["peak_price_usd"] or 0, preco)
-        if pico > (posicao["peak_price_usd"] or 0):
-            con.execute("UPDATE paper_positions SET peak_price_usd = ? WHERE id = ?", (pico, posicao["id"]))
-            con.commit()
+        pico = paper.price_seen(con, posicao, preco, instantaneo)
         motivo = paper.rug_reason(con, posicao, preco, instantaneo) or paper.exit_reason(con, posicao, preco, pico)
         if not motivo:
             continue
         resultado = paper.close(con, posicao, preco, motivo)
         fechadas += 1
-        log(f"  SOLD {posicao['symbol'] or posicao['address'][:10]:<12} {motivo} -> pnl ${resultado['pnl_usd']:+.2f}")
+        log(f"  SOLD {nome:<12} {motivo} -> pnl ${resultado['pnl_usd']:+.2f}")
     return fechadas
 
 
