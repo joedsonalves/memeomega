@@ -260,27 +260,6 @@ def save_usage(con, reports: list[dict]) -> None:
     con.commit()
 
 
-def pending_measurement(con, max_age_minutes: float, limit: int = 25,
-                        min_age_minutes: float = 0.0) -> list[sqlite3.Row]:
-    """Launches never measured yet, youngest first - the portrait is perishable.
-
-    A birth in the FUTURE is bad data, never a very new token: it means a source
-    reported a naive timestamp and somebody read it in local time. Asking for
-    candles from a minute that has not happened returns nothing, and "nothing"
-    would be filed as "this launch never traded".
-    """
-    oldest = now_ms() - int(max_age_minutes * 60_000)
-    # young enough to still matter, old enough for the window to exist
-    newest = now_ms() - int(min_age_minutes * 60_000)
-    return con.execute(
-        "SELECT * FROM launches l"
-        " WHERE l.born_at_ms IS NOT NULL AND l.born_at_ms BETWEEN ? AND ?"
-        " AND NOT EXISTS (SELECT 1 FROM vitals v WHERE v.chain=l.chain AND v.address=l.address AND v.no_data=0)"
-        " ORDER BY l.born_at_ms DESC LIMIT ?",
-        (oldest, newest, limit),
-    ).fetchall()
-
-
 def pending_by_chain(con, chains, max_age_minutes: float, min_age_minutes: float,
                      per_chain: int) -> list:
     """The measurement queue, shared fairly between chains.
