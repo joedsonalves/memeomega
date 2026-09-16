@@ -13,6 +13,7 @@ numbers are shown. Each one answers a question somebody had to ask out loud
 once:
 
 * is it even collecting? (it had stopped for three hours, silently)
+* can it still buy? (the wallet hit exactly zero and the dashboard looked calm)
 * are these prices current, or from the moment of entry?
 * is there a position nothing can price any more? (one sat unreadable for four
   hours while the dashboard showed the change it had when it was last alive)
@@ -242,9 +243,53 @@ def entries_are_possible(con) -> list[Finding]:
     return []
 
 
+def the_money_ran_out(con) -> list[Finding]:
+    """A wallet at zero looks exactly like a night when nothing qualified.
+
+    It is not the same thing at all: one is the filters doing their job, the
+    other is a study that has stopped collecting while still writing rows. The
+    difference is visible only in the refusals, which is where nobody looks.
+    """
+    paper.ensure_schema(con)
+    if not settings.get(con, "paper_trading"):
+        return []
+    carteira = paper.wallet(con)
+    aposta = settings.get(con, "paper_stake_usd")
+    sem_caixa = con.execute(
+        "SELECT COUNT(*) c FROM paper_skips WHERE reason LIKE '%out of cash%' AND at_ms > ?",
+        (store.now_ms() - 3_600_000,),
+    ).fetchone()["c"]
+
+    # A refusal an hour old with money in the wallet now is history, not a
+    # finding. A warning that does not look at the present is noise, and noise
+    # is how the real ones stop being read.
+    if sem_caixa and carteira["cash_usd"] >= max(aposta, 0.01):
+        return [Finding(
+            NOTE, f"It ran out of money {sem_caixa} time(s) in the last hour, and has since been funded",
+            f"cash is ${carteira['cash_usd']:,.2f} now. Those refusals are what an empty wallet "
+            f"looks like from the outside: a quiet night with nothing bought.",
+        )]
+    if sem_caixa:
+        return [Finding(
+            CRITICAL, f"It ran out of money {sem_caixa} time(s) in the last hour",
+            f"cash is ${carteira['cash_usd']:,.2f} with ${carteira['cost_in_positions_usd']:,.2f} "
+            f"tied up in {carteira['open_positions']} open positions. Nothing can be bought, so "
+            f"the hunt keeps measuring and stops learning what the measurements were worth. "
+            f"PAPER_START_USD only seeds the wallet the day the database is created - top it up "
+            f"with `python -m scripts.fund_paper --to 10000`.",
+        )]
+    if aposta and carteira["cash_usd"] < aposta * 5:
+        return [Finding(
+            WARNING, "The wallet is nearly empty",
+            f"${carteira['cash_usd']:,.2f} left at ${aposta:,.2f} a ticket - "
+            f"{int(carteira['cash_usd'] // aposta)} more entries before it stops buying.",
+        )]
+    return []
+
+
 def run(con) -> list[Finding]:
     achados: list[Finding] = []
-    for verificacao in (still_collecting, prices_are_current, positions_at_zero,
+    for verificacao in (still_collecting, the_money_ran_out, prices_are_current, positions_at_zero,
                         sources_are_answering, chains_are_shared, entries_are_possible):
         try:
             achados.extend(verificacao(con))
