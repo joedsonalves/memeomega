@@ -443,3 +443,36 @@ def test_the_exit_is_charged_the_friction_the_pool_implies():
     # $1,000 of stock into a $50,000 pool is 1% of impact, not 5%
     assert 0.98 < fundo["received_usd"] / 1000 < 0.995
     assert cego["received_usd"] / 1000 < 0.95, "unknown liquidity still assumes the worst"
+
+
+def test_a_settings_form_saves_all_of_it_or_none_of_it():
+    """One bad field left the configuration half changed, and the screen said
+    only "error" - naming neither what failed nor what had already been written.
+
+    A hunt then runs on a mixture nobody chose.
+    """
+    con = _con()
+    antes = {k: cfg.get(con, k) for k in ("paper_stake_usd", "paper_stop_win_pct")}
+
+    try:
+        cfg.set_many(con, {"paper_stake_usd": "7", "paper_max_positions": "abc",
+                           "paper_stop_win_pct": "50"})
+    except ValueError as erro:
+        assert "Maximum open positions" in str(erro), "the error must name the field"
+        assert "abc" in str(erro)
+    else:
+        raise AssertionError("a form with a bad number must not save")
+
+    for chave, valor in antes.items():
+        assert cfg.get(con, chave) == valor, f"{chave} must not have moved"
+
+    # and a good form saves every field of it
+    gravados = cfg.set_many(con, {"paper_stake_usd": "7", "paper_stop_win_pct": "50"})
+    assert gravados == {"paper_stake_usd": 7.0, "paper_stop_win_pct": 0.5}
+    assert cfg.get(con, "paper_stake_usd") == 7.0
+    assert cfg.get(con, "paper_stop_win_pct") == 0.5
+
+    # "1,5" is still a decimal, and a chain list is still not a number
+    cfg.set_many(con, {"paper_min_peak_multiple": "1,5", "chains": "base,solana"})
+    assert cfg.get(con, "paper_min_peak_multiple") == 1.5
+    assert cfg.chains(con) == ("base", "solana")

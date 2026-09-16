@@ -334,10 +334,15 @@ async function salvar() {
                                           body: JSON.stringify(corpo)});
   const d = await r.json();
   $('cfg-save').disabled = false;
-  $('cfg-status').textContent = d.error ? ('error: ' + d.error) : ('saved ' + new Date().toLocaleTimeString());
-  cfgDirty = false;
-  document.querySelectorAll('.cfg-row input').forEach(e => e.classList.remove('dirty'));
-  carregar();
+  $('cfg-status').textContent = d.error ? ('not saved - ' + d.error) : ('saved ' + new Date().toLocaleTimeString());
+  // On a failure NOTHING was written, so the edits stay marked as unsaved. It
+  // used to clear them either way, which made a refused save look like a
+  // successful one until the next reload put the old numbers back.
+  if (!d.error) {
+    cfgDirty = false;
+    document.querySelectorAll('.cfg-row input').forEach(e => e.classList.remove('dirty'));
+    carregar();
+  }
 }
 
 carregar();
@@ -474,11 +479,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             valores = json.loads(self.rfile.read(tamanho).decode("utf-8"))
             con = store.connect()
-            gravados = {}
-            for chave, valor in valores.items():
-                if chave in settings.BY_KEY:
-                    gravados[chave] = settings.set(con, chave, valor)
-            con.close()
+            try:
+                gravados = settings.set_many(
+                    con, {k: v for k, v in valores.items() if k in settings.BY_KEY})
+            finally:
+                con.close()
             corpo = json.dumps({"saved": len(gravados)}).encode("utf-8")
             self.send_response(200)
         except Exception as erro:
