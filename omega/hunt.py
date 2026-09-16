@@ -54,7 +54,9 @@ def discover(sources, chain: str, limit: int = 25, min_volume_5m: float = 0.0, l
                 if lancamento.born_at_ms and (not antigo.born_at_ms or lancamento.born_at_ms < antigo.born_at_ms):
                     antigo.born_at_ms = lancamento.born_at_ms
                 for campo in ("symbol", "name", "liquidity_usd", "volume_5m_usd", "buyers_5m", "txns_5m"):
-                    if getattr(antigo, campo) in (None, 0) and getattr(lancamento, campo) is not None:
+                    # same rule: a source that reported zero volume has told us
+                    # something, and it is not the same as not being asked
+                    if getattr(antigo, campo) is None and getattr(lancamento, campo) is not None:
                         setattr(antigo, campo, getattr(lancamento, campo))
                 if lancamento.raw.get("pool") and not antigo.raw.get("pool"):
                     antigo.raw["pool"] = lancamento.raw["pool"]
@@ -124,7 +126,13 @@ def cross_check(sources, chain: str, address: str, log=print) -> dict:
         for chave, valor in dados.items():
             if chave == "source":
                 continue
-            if juntado.get(chave) in (None, 0, "") and valor not in (None, ""):
+            # A reported ZERO is an answer. Counting it as an empty slot let a
+            # later source overwrite it, and on the one field where that
+            # matters it reversed the safety verdict: DexScreener saying 25
+            # buys and no sells is the honeypot shape, SUSPECT - until Birdeye's
+            # 4 sells filled the "empty" zero and it read CLEAN. Only a value
+            # nobody reported is missing.
+            if chave not in juntado and valor not in (None, ""):
                 juntado[chave] = valor
     if not juntado["sources"]:
         # Silence here is what made a dead token indistinguishable from a quiet

@@ -196,3 +196,43 @@ def test_a_pulled_pool_is_not_a_price_move():
     # an ordinary drawdown with a live pool is NOT a rug - that is the
     # hold-to-target rule's business, not this one's
     assert paper.rug_reason(con, posicao, 0.00012, {"liquidity_usd": 9000.0, "buys_5m": 12}) is None
+
+
+def test_a_reported_zero_is_not_an_empty_field():
+    """Counting zero as "not filled yet" reversed the safety verdict.
+
+    DexScreener reporting 25 buys and zero sells is the honeypot shape and reads
+    SUSPECT. The merge treated that zero as an empty slot, so Birdeye's 4 sells
+    filled it in and the same token read CLEAN - the gate defeated by a merge
+    rule, not by evidence. Only a value nobody reported is missing.
+    """
+    from omega import hunt, safety as gate
+
+    class Fonte:
+        serves_snapshot = True
+        discovers = False
+
+        def __init__(self, nome, dados):
+            self.name = nome
+            self._dados = dados
+            self.budget = type("B", (), {"monthly_credits": None})()
+
+        def covers(self, chain):
+            return True
+
+        def snapshot(self, chain, address):
+            return self._dados
+
+    fontes = [
+        Fonte("dexscreener", {"source": "dexscreener", "buys_5m": 25, "sells_5m": 0,
+                              "liquidity_usd": 9000.0}),
+        Fonte("birdeye", {"source": "birdeye", "buys_5m": 25, "sells_5m": 4}),
+    ]
+    juntado = hunt.cross_check(fontes, "robinhood", "0xabc", log=lambda *a: None)
+
+    assert juntado["sells_5m"] == 0, "the first source answered zero, and zero is an answer"
+    assert gate.assess("robinhood", "0xabc", juntado, skip_network=True).verdict == gate.SUSPECT
+
+    # and a field genuinely absent from the first source is still filled by the second
+    fontes[0]._dados = {"source": "dexscreener", "buys_5m": 25, "liquidity_usd": 9000.0}
+    assert hunt.cross_check(fontes, "robinhood", "0xabc", log=lambda *a: None)["sells_5m"] == 4
