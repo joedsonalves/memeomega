@@ -236,3 +236,42 @@ def test_a_reported_zero_is_not_an_empty_field():
     # and a field genuinely absent from the first source is still filled by the second
     fontes[0]._dados = {"source": "dexscreener", "buys_5m": 25, "liquidity_usd": 9000.0}
     assert hunt.cross_check(fontes, "robinhood", "0xabc", log=lambda *a: None)["sells_5m"] == 4
+
+
+def test_a_peak_of_1852304x_is_a_bad_bar_and_not_an_outcome():
+    """Three outcomes in the live database carry peaks in the millions.
+
+    The tell is that their LAST multiple is nearly as high as their peak: the
+    token did not spike and come back, the denominator was wrong from the start.
+    A position has been protected from a bad reading since the $72.20 incident;
+    the outcome half of the dataset never was - and it is the half that answers
+    "was this worth buying".
+    """
+    from omega import outcome
+    from omega.budget import Budget
+    from omega.sources.base import Source
+    from omega.vitals import Candle
+
+    MINUTO = 60_000
+
+    def fonte_com(velas):
+        class F(Source):
+            name = "teste"
+            serves_candles = True
+            chains = ("bnb",)
+
+            def candles_1m(self, chain, alvo, de, ate):
+                return velas
+        return F(Budget("teste", None))
+
+    # uma primeira barra de poeira, o resto normal
+    ruim = [Candle(ts_ms=i * MINUTO, close=(1e-12 if i == 0 else 0.0002), volume=100.0)
+            for i in range(6)]
+    resposta = outcome.resolve([fonte_com(ruim)], "bnb", "0xa", 0)
+    assert resposta.get("peak_multiple") is None
+    assert "dust" in resposta["reason"] or "bad bar" in resposta["reason"]
+
+    # um movimento grande de verdade continua sendo aceito - e o ponto do projeto
+    real = [Candle(ts_ms=i * MINUTO, close=0.0001 * (1 + i * 4), volume=100.0) for i in range(6)]
+    boa = outcome.resolve([fonte_com(real)], "bnb", "0xa", 0)
+    assert abs(boa["peak_multiple"] - 21.0) < 1e-9
