@@ -316,17 +316,18 @@ def maybe_enter(con, chain: str, address: str, symbol: str | None, vitals, asses
     # `last_price_usd` starts at the MARKET price, not the price paid: the gap
     # between them is the friction, and a position that reads -0.5% one second
     # after opening is reading it correctly.
+    aberta_em = store.now_ms()
     con.execute(
         "INSERT INTO paper_positions (chain, address, symbol, quantity, entry_price_usd, cost_usd,"
         " gas_paid_usd, peak_price_usd, last_price_usd, last_price_at_ms, opened_at_ms, open_reason)"
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (chain, store.canonical(address), symbol, quantidade, preco_execucao, stake,
-         GAS_USD_PER_LEG, preco_execucao, preco, store.now_ms(), store.now_ms(), motivo),
+         GAS_USD_PER_LEG, preco_execucao, preco, aberta_em, aberta_em, motivo),
     )
     con.execute(
         "INSERT INTO paper_trades (chain, address, symbol, side, at_ms, price_usd, quantity, usd,"
         " fee_usd, gas_usd, pnl_usd, reason, payload) VALUES (?,?,?,'buy',?,?,?,?,?,?,NULL,?,?)",
-        (chain, store.canonical(address), symbol, store.now_ms(), preco_execucao, quantidade, stake,
+        (chain, store.canonical(address), symbol, aberta_em, preco_execucao, quantidade, stake,
          taxa, GAS_USD_PER_LEG, motivo, json.dumps({"safety": assessment.as_dict(),
                                                     "vitals": vitals.as_dict().get("windows")})),
     )
@@ -533,13 +534,19 @@ def close(con, position, price: float, reason: str, snapshot: dict | None = None
     gas_total = (position["gas_paid_usd"] or 0) + GAS_USD_PER_LEG
     pnl = recebido - position["cost_usd"] - gas_total
 
+    # ONE moment, read once. Calling now_ms() twice for a single sale wrote two
+    # timestamps a millisecond or two apart, so a position and the trade that
+    # closed it disagreed about when it happened - and joining them on time,
+    # which is the obvious way to ask "what did this cost", silently matched
+    # only 69 of 196 sales. Every per-chain number computed that way was wrong.
+    quando = store.now_ms()
     con.execute(
         "INSERT INTO paper_trades (chain, address, symbol, side, at_ms, price_usd, quantity, usd,"
         " fee_usd, gas_usd, pnl_usd, reason, payload) VALUES (?,?,?,'sell',?,?,?,?,?,?,?,?,?)",
-        (position["chain"], position["address"], position["symbol"], store.now_ms(), preco_execucao,
+        (position["chain"], position["address"], position["symbol"], quando, preco_execucao,
          position["quantity"], recebido, recebido * DEX_FEE_PCT, GAS_USD_PER_LEG, pnl, reason, "{}"),
     )
-    con.execute("UPDATE paper_positions SET closed_at_ms = ? WHERE id = ?", (store.now_ms(), position["id"]))
+    con.execute("UPDATE paper_positions SET closed_at_ms = ? WHERE id = ?", (quando, position["id"]))
     con.execute("UPDATE paper_wallet SET cash_usd = cash_usd + ? WHERE id = 1",
                 (recebido - GAS_USD_PER_LEG,))
     con.commit()
