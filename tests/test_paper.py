@@ -476,3 +476,26 @@ def test_a_settings_form_saves_all_of_it_or_none_of_it():
     cfg.set_many(con, {"paper_min_peak_multiple": "1,5", "chains": "base,solana"})
     assert cfg.get(con, "paper_min_peak_multiple") == 1.5
     assert cfg.chains(con) == ("base", "solana")
+
+
+def test_one_sale_gets_one_timestamp():
+    """The position and the trade that closed it must agree about when.
+
+    They were each given their own `now_ms()`, so they landed a millisecond or
+    two apart. Joining them on time - the obvious way to ask what a sale cost -
+    silently matched 69 of 196 sales, and every per-chain return computed that
+    way was wrong without looking wrong.
+    """
+    con = _con()
+    posicao = _posicao(con, entry=1.0)
+    paper.close(con, posicao, 1.5, "test", {"liquidity_usd": 50_000.0})
+
+    fechada = con.execute("SELECT closed_at_ms FROM paper_positions WHERE id = 1").fetchone()
+    venda = con.execute("SELECT at_ms FROM paper_trades WHERE side='sell'").fetchone()
+    assert fechada["closed_at_ms"] == venda["at_ms"]
+
+    juntou = con.execute(
+        "SELECT COUNT(*) FROM paper_positions p JOIN paper_trades t"
+        " ON t.chain=p.chain AND t.address=p.address AND t.side='sell' AND t.at_ms=p.closed_at_ms"
+    ).fetchone()[0]
+    assert juntou == 1, "joining a position to its own sale must not miss"
